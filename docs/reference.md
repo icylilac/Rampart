@@ -169,6 +169,83 @@ sequenceDiagram
 The same anchor flow handles deposits (on-ramp). The anchor delivers USDC
 directly, or as a claimable balance if the trustline is missing.
 
+### Sponsored onboarding (testnet)
+
+A wallet that has never existed can't hold USDC: it needs an account (1 XLM
+of reserves) and a USDC trustline (0.5 XLM more). On testnet, a project can
+pay for both from its own **sponsor account**, so a brand-new wallet can
+receive a SEP-24 deposit without holding any XLM. Rampart prepares and checks
+the transaction; the sponsor's secret key stays on the project's server.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant W as Wallet (browser)
+  participant P as Project server (sponsor key)
+  participant R as Rampart
+  participant H as Horizon
+
+  P->>R: POST /v1/sessions {provider: ANCHOR, direction: ON, USDC, sponsored_onboarding: true}
+  P->>R: POST /v1/preflight {wallet_address, sponsor: {session_id, customer_ip}}
+  R->>R: session eligible? per-IP, per-wallet, per-day limits, fee ceiling
+  R->>H: wallet account, sponsor account (sequence, spare XLM)
+  R-->>P: sponsorship {xdr, sequence, fee_stroops, reserve_xlm, expires_at}
+  P->>W: xdr
+  W-->>P: signed by the wallet
+  P->>P: signSponsoredOnboarding(xdr, sponsorKey, {wallet, sequence}) from @rampart/sdk/sponsor
+  P->>R: POST /v1/sponsorships/:id/submit {signed_xdr}
+  R->>R: same checks again, same hash, both signatures
+  R->>H: submit
+  R-->>P: sponsorship CONFIRMED
+  Note over W,R: the deposit continues as usual: SEP-10, the anchor's form, USDC to the wallet
+```
+
+The transaction has the sponsor as its source (it pays the fee and supplies the
+sequence number) and exactly these operations:
+
+| # | Operation | Source | |
+|---|---|---|---|
+| 1 | `beginSponsoringFutureReserves` | sponsor | `sponsoredId`: the wallet |
+| 2 | `createAccount` | sponsor | the wallet, starting balance **0** (left out if the account exists) |
+| 3 | `changeTrust` | wallet | USDC (Circle's testnet issuer), default limit |
+| 4 | `endSponsoringFutureReserves` | wallet | |
+
+The sponsor commits 1.5 XLM of reserves per onboarding (0.5 for a trustline
+alone). The transaction expires 15 minutes after it is prepared.
+
+**Limits.** Each project has its own, set in the dashboard
+(`PATCH /v1/dashboard/projects/:id` with `sponsorship`):
+
+| Limit | Default | Refusal |
+|---|---|---|
+| Sponsored onboardings per wallet, ever | 1 | `409 sponsorship_wallet_limit` |
+| Sponsorship requests per IP, per rolling hour | 5 | `429 sponsorship_ip_limit` |
+| Sponsored onboardings per project, per UTC day | 20 (20 × 1.5 = **30 XLM** of reserves a day at most) | `429 sponsorship_daily_limit` |
+| Fee per sponsored transaction | 10,000 stroops (0.001 XLM) | `400 fee_above_ceiling` |
+
+Every request counts toward the per-IP limit, granted or not. A prepared
+onboarding holds its place in the per-wallet and per-day limits until it
+expires unsubmitted or fails; a confirmed one holds it for good. Limits are
+counted with the project's row locked, so parallel requests can't slip past.
+
+**Eligibility.** Only a live SEP-24 USDC deposit (`ANCHOR`, `ON`) on testnet
+that is still open (not processing, finished or expired), for the session's own
+wallet, from a project with a sponsor account. Otherwise
+`422 session_not_eligible` with a `reason` (`test_mode`, `not_anchor_deposit`,
+`not_usdc`, `session_closed`, `session_expired`, `wallet_mismatch`,
+`wallet_is_sponsor`), `403 sponsorship_testnet_only` or
+`400 sponsor_not_configured`.
+
+**What is refused at submit** (`400 sponsorship_mismatch`, with the list of
+problems): any operation added, removed or reordered; another transaction or
+operation source; another wallet, asset, issuer or trust limit; a starting
+balance; a different sequence number, fee or time limit; a memo or other
+preconditions; a fee-bump wrapper. A transaction missing the sponsor's or the
+wallet's signature is `400 missing_signature`; an expired one
+`409 sponsorship_expired`. The SDK helper runs the same checks before the
+sponsor key signs, against the project's own records rather than Rampart's
+response.
+
 ### MoonPay (buy or sell)
 
 The service returns a **signed** widget URL with `externalTransactionId` set to
@@ -222,7 +299,7 @@ signatures, so the API key never leaves the project's server.
 |---|---|---|---|
 | `GET` | `/health` | Liveness | ✅ |
 | `GET` | `/v1/providers` | Enabled providers, directions, assets, fiat; test-mode scenarios | ✅ |
-| `POST` | `/v1/preflight` | Wallet readiness + unsigned fix-up transactions | ✅ |
+| `POST` | `/v1/preflight` | Wallet readiness + unsigned fix-up transactions; with `sponsor`, prepares a [sponsored onboarding](#sponsored-onboarding-testnet) | ✅ |
 | `POST` | `/v1/sessions` | Start a ramp (`direction`, `provider`, `wallet_address`, `asset`, amounts, `external_reference` for idempotency, `sandbox_scenario` in test mode). Returns `client_secret` once | ✅ |
 | `GET` | `/v1/sessions/:id` | Status, `next_action`, tx hash, on-chain verification | ✅ |
 | `GET` | `/v1/sessions` | List/filter a project's sessions (`status`, `provider`, `wallet_address`, `external_reference`; cursor `starting_after`) | ✅ |
@@ -230,6 +307,8 @@ signatures, so the API key never leaves the project's server.
 | `POST` | `/v1/sessions/:id/anchor/auth` | Submit the wallet-signed SEP-10 challenge | ✅ |
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
+| `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
+| `POST` | `/v1/sponsorships/:id/submit` | Submit the onboarding signed by the wallet and the sponsor; checked again first | ✅ |
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
 | `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
 | `POST` | `/webhooks/stripe` · `/webhooks/moonpay` | Inbound provider webhooks (verified, deduplicated) | ✅ |
@@ -484,6 +563,7 @@ erDiagram
 - **Dashboard sign-in.** Passwords are scrypt-hashed and session tokens stored as SHA-256. Wallet sign-in needs a SEP-53 signature of a one-time, server-signed challenge, so an address alone never opens an account. Sign-in endpoints have their own per-IP limit (10 a minute by default). Users only ever see and change their own projects.
 - **Abuse limits.** Requests are rate-limited per API key, client secret or IP; return URLs must be https; responses carry `nosniff`, `no-referrer` and frame-deny headers, and the sandbox page a strict CSP.
 - **Signed URLs.** MoonPay widget URLs are signed server-side, so wallet addresses and amounts can't be tampered with.
+- **Sponsor keys stay with the project.** Rampart stores only the sponsor's public key. It prepares the onboarding, and checks it again operation by operation before submitting anything the sponsor signed; the SDK's `signSponsoredOnboarding` checks it before signing, so neither side has to trust the other. Sponsorship is testnet only and capped per wallet, per IP, per project per day and per transaction fee.
 - **Receipts contract.** The attester key can only write receipts (no funds, no transfers). The admin adds and removes attesters, and changing the admin needs both the old and the new account's signature.
 
 ## Getting started
@@ -567,6 +647,7 @@ Postgres database, both on free plans:
 | `pnpm run worker` / `pnpm run dev:worker` | Run the reconciler and webhook delivery as a separate process |
 | `pnpm run project:create --name ... [--webhook-url ...]` | Create a project with live and test keys and a webhook secret |
 | `pnpm run typecheck` / `pnpm test` | TypeScript check / tests (integration tests use `TEST_DATABASE_URL`, or start an embedded Postgres if unset) |
+| `RAMPART_TESTNET=1 pnpm test test/testnet-sponsorship.test.ts` | Sponsored onboarding and a SEP-24 deposit on the real testnet, with Friendbot and testanchor.stellar.org, plus the refusals there |
 | `pnpm run sdk:build` / `pnpm run sdk:test` | Build / test the SDK |
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |

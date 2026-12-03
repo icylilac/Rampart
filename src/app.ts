@@ -27,6 +27,7 @@ import { WebhookSignatureError } from "./providers/types";
 import { HorizonClient } from "./stellar/horizon";
 import { resolveAsset, usdc } from "./stellar/network";
 import { preflight } from "./stellar/preflight";
+import { prepareSponsorship, serializeSponsorship } from "./engine/sponsorship";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -79,6 +80,20 @@ const preflightBody = z
     asset: z.string().trim().default("USDC"),
     direction: z.enum(["ON", "OFF"]).default("ON"),
     crypto_amount: amount.optional(),
+    /**
+     * Prepare a sponsored onboarding (account + USDC trustline) for this
+     * session's wallet, paid for by the project's sponsor account.
+     */
+    sponsor: z
+      .object({
+        session_id: z.string().uuid(),
+        /** The end user's IP, for the per-IP limit. Defaults to the caller's. */
+        customer_ip: z.string().ip().optional(),
+        /** Total fee for the transaction; at most the project's ceiling. */
+        fee_stroops: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -212,8 +227,20 @@ export function buildServer(): FastifyInstance {
 
     // ---------------------------------------------------------------- project API (API key)
     app.post("/v1/preflight", async (request) => {
-      await requireApiKey(request);
+      const caller = await requireApiKey(request);
       const body = preflightBody.parse(request.body);
+      if (body.sponsor) {
+        if (body.asset.toUpperCase() !== "USDC" || body.direction !== "ON") {
+          throw badRequest("sponsorship_not_supported", "Sponsored onboarding is only for USDC on-ramps.");
+        }
+        const { preflight: pf, sponsorship } = await prepareSponsorship(caller, {
+          sessionId: body.sponsor.session_id,
+          wallet: body.wallet_address,
+          ip: body.sponsor.customer_ip ?? request.ip,
+          feeStroops: body.sponsor.fee_stroops,
+        });
+        return { ...pf, sponsorship: sponsorship ? serializeSponsorship(sponsorship) : null };
+      }
       let asset;
       try {
         asset = resolveAsset(body.asset);

@@ -640,3 +640,36 @@ describe("dashboard sponsorship settings", () => {
     expect(off.json().sponsorship.per_day).toBe(10);
   });
 });
+
+describe("the worker", () => {
+  it("fails expired sponsorships and settles ones whose submission went unanswered", async () => {
+    const { settleSponsorships } = await import("../src/engine/sponsorship");
+    const f = await makeProject();
+    const stale = await onboard(f, "10.1.0.1");
+    const unanswered = await onboard(f, "10.1.0.2");
+    const lost = await onboard(f, "10.1.0.3");
+    const past = new Date(Date.now() - 120_000);
+    await db().sponsorship.update({ where: { id: stale.body.sponsorship!.id }, data: { expiresAt: past } });
+    await db().sponsorship.update({ where: { id: unanswered.body.sponsorship!.id }, data: { status: "SUBMITTED", submittedAt: new Date() } });
+    await db().sponsorship.update({ where: { id: lost.body.sponsorship!.id }, data: { status: "SUBMITTED", submittedAt: past, expiresAt: past } });
+
+    // Horizon knows the unanswered one's transaction, and not the lost one's.
+    const hash = (await db().sponsorship.findUniqueOrThrow({ where: { id: unanswered.body.sponsorship!.id } })).txHash;
+    setHorizonClient(
+      new HorizonClient("https://horizon.fake", async (url, init) =>
+        new URL(url).pathname === `/transactions/${hash}`
+          ? new Response(JSON.stringify({ hash, successful: true, ledger: 1 }), { status: 200 })
+          : fakeFetch(url, init),
+      ),
+    );
+    try {
+      await settleSponsorships();
+    } finally {
+      setHorizonClient(new HorizonClient("https://horizon.fake", fakeFetch));
+    }
+    const status = async (id: string) => (await db().sponsorship.findUniqueOrThrow({ where: { id } })).status;
+    expect(await status(stale.body.sponsorship!.id)).toBe("FAILED");
+    expect(await status(unanswered.body.sponsorship!.id)).toBe("CONFIRMED");
+    expect(await status(lost.body.sponsorship!.id)).toBe("FAILED");
+  });
+});

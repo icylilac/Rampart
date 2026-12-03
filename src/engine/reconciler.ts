@@ -6,6 +6,7 @@ import { ingestEvent } from "./inbound";
 import { deliverDue } from "./outbound";
 import { syncReceipts } from "./receipts";
 import { applyUpdate, verifySession, withSecrets } from "./sessions";
+import { settleSponsorships } from "./sponsorship";
 
 const OPEN = ["CREATED", "AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING"] as const;
 /** Sessions that may still be abandoned; once money is moving we never expire them. */
@@ -127,6 +128,7 @@ export async function reconcileOnce(now = new Date(), log: Log = defaultLog): Pr
     ["poll", () => pollOpenSessions(now, log)],
     ["expire", () => expireStale(now, log)],
     ["verify", () => retryVerification(now, log)],
+    ["sponsorships", () => settleSponsorships(now)],
     ["receipts", () => syncReceipts(log)],
     ["webhooks", () => deliverDue()],
   ];

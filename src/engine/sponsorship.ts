@@ -336,3 +336,31 @@ export function serializeSponsorship(s: Sponsorship) {
     created_at: s.createdAt.toISOString(),
   };
 }
+
+/**
+ * Worker step: settles sponsorships nobody will finish. Prepared ones past
+ * their expiry can never be applied, so they fail. Submitted ones whose
+ * outcome was unknown (Stellar didn't answer) are looked up by hash:
+ * confirmed if the transaction is on the ledger, failed if it isn't and
+ * can no longer be.
+ */
+export async function settleSponsorships(now = new Date()): Promise<{ expired: number; settled: number }> {
+  const expired = await db().sponsorship.updateMany({
+    where: { status: "PREPARED", expiresAt: { lte: now } },
+    data: { status: "FAILED", failureReason: "expired before it was submitted" },
+  });
+  let settled = 0;
+  const pending = await db().sponsorship.findMany({ where: { status: "SUBMITTED" }, take: 50, orderBy: { submittedAt: "asc" } });
+  for (const s of pending) {
+    const tx = await horizonClient().transaction(s.txHash);
+    if (tx?.successful) {
+      await db().sponsorship.update({ where: { id: s.id }, data: { status: "CONFIRMED", confirmedAt: now } });
+      settled++;
+    } else if (tx || s.expiresAt <= new Date(now.getTime() - 60_000)) {
+      const reason = tx ? "the transaction failed on Stellar" : "never reached the ledger before it expired";
+      await db().sponsorship.update({ where: { id: s.id }, data: { status: "FAILED", failureReason: reason } });
+      settled++;
+    }
+  }
+  return { expired: expired.count, settled };
+}

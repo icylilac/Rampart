@@ -80,8 +80,11 @@ export async function preflight(
 
   const needsTrustline = !isNative(asset) && !line;
   const minimum = minimumBalance(acct, needsTrustline ? 1 : 0);
-  // Room for a couple of transaction fees on top of the reserve.
-  const required = minimum + 0.01;
+  // Room for a couple of transaction fees on top of the reserve, when the
+  // wallet has to send a transaction: an off-ramp payment or a new trustline.
+  // An on-ramp into an existing trustline only receives, so it needs none.
+  const walletSigns = direction === "OFF" || needsTrustline;
+  const required = minimum + (walletSigns ? 0.01 : 0);
   const spendable = Math.max(0, xlmBalance - xlmLiabilities - minimumBalance(acct));
 
   if (xlmBalance - xlmLiabilities < required) {

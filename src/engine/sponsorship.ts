@@ -128,12 +128,11 @@ export async function prepareSponsorship(
   if (!StrKey.isValidEd25519PublicKey(input.wallet)) {
     throw badRequest("invalid_wallet", "wallet_address must be a Stellar account (G...).");
   }
-  const session = await getSession(caller, input.sessionId);
-  const sponsor = assertEligible(caller, session, input.wallet);
   const project = caller.project;
   const limits = limitsOf(project);
 
-  // Per IP: record the request, then count this hour's.
+  // Per IP: record the request, then count this hour's. This comes first so
+  // that refused requests (wrong session, closed session...) count as well.
   const hourAgo = new Date(now.getTime() - 3600_000);
   const ipCount = await db().$transaction(async (tx) => {
     await lockProject(tx, project.id);
@@ -146,6 +145,8 @@ export async function prepareSponsorship(
     });
   }
 
+  const session = await getSession(caller, input.sessionId);
+  const sponsor = assertEligible(caller, session, input.wallet);
   const asset = usdc();
   const pf = await preflight(horizonClient(), { wallet: input.wallet, asset, direction: "ON", sponsored: true });
   if (!pf.onboarding) return { preflight: pf, sponsorship: null };

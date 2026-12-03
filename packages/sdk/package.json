@@ -4,7 +4,10 @@
   "description": "SDK for Rampart: non-custodial Stellar on/off-ramps. Server client, webhook verification and a browser runner for next_action.",
   "license": "MIT",
   "sideEffects": false,
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/types/index.d.ts",
@@ -18,6 +21,11 @@
       "types": "./dist/types/browser.d.ts",
       "import": "./dist/esm/browser.js",
       "require": "./dist/cjs/browser.js"
+    },
+    "./sponsor": {
+      "types": "./dist/types/sponsor.d.ts",
+      "import": "./dist/esm/sponsor.js",
+      "require": "./dist/cjs/sponsor.js"
     }
   },
   "engines": {
@@ -28,5 +36,24 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
-  "keywords": ["stellar", "usdc", "onramp", "offramp", "sep-24", "moonpay", "stripe"]
+  "keywords": [
+    "stellar",
+    "usdc",
+    "onramp",
+    "offramp",
+    "sep-24",
+    "moonpay",
+    "stripe"
+  ],
+  "peerDependencies": {
+    "@stellar/stellar-sdk": "^17.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@stellar/stellar-sdk": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@stellar/stellar-sdk": "^17.2.0"
+  }
 }

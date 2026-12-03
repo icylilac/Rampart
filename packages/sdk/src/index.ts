@@ -18,7 +18,7 @@ import {
 } from "./types.js";
 
 export * from "./types.js";
-export { RampartError, RampartSignatureError } from "./errors.js";
+export { RampartError, RampartSignatureError, RampartSponsorshipError } from "./errors.js";
 export type { FetchLike } from "./http.js";
 
 export type RampartOptions = {

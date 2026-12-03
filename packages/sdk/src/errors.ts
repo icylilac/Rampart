@@ -18,3 +18,15 @@ export class RampartError extends Error {
 export class RampartSignatureError extends Error {
   readonly name = "RampartSignatureError";
 }
+
+/** A sponsored onboarding that didn't pass the check; nothing was signed. */
+export class RampartSponsorshipError extends Error {
+  readonly name = "RampartSponsorshipError";
+  constructor(
+    message: string,
+    /** Every problem found, in words. */
+    readonly problems: string[],
+  ) {
+    super(problems.length ? `${message} ${problems.join("; ")}` : message);
+  }
+}

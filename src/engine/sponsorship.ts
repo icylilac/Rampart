@@ -1,5 +1,5 @@
 import { Prisma, type Project, type RampSession, type Sponsorship } from "@prisma/client";
-import { StrKey } from "@stellar/stellar-sdk";
+import { FeeBumpTransaction, Keypair, StrKey, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
 import { config } from "../config";
 import { TERMINAL } from "../domain/status";
 import { db } from "../lib/db";
@@ -8,6 +8,7 @@ import { networkPassphrase, usdc } from "../stellar/network";
 import { preflight, type PreflightResult } from "../stellar/preflight";
 import {
   buildSponsoredOnboarding,
+  checkSponsoredOnboarding,
   defaultFeeStroops,
   onboardingOperationCount,
   sponsoredReserveXlm,
@@ -222,6 +223,93 @@ export async function prepareSponsorship(
     });
   });
   return { preflight: pf, sponsorship };
+}
+
+/** Did `account`'s master key sign the transaction? */
+function signedBy(tx: Transaction, account: string): boolean {
+  const kp = Keypair.fromPublicKey(account);
+  const hint = kp.signatureHint();
+  const hash = tx.hash();
+  return tx.signatures.some((sig) => Buffer.from(sig.hint.toBytes()).equals(Buffer.from(hint)) && kp.verify(hash, sig.signature));
+}
+
+export async function getSponsorship(caller: Caller, id: string): Promise<Sponsorship> {
+  const s = await db().sponsorship.findFirst({ where: { id, projectId: caller.project.id } });
+  if (!s) throw new ApiError(404, "not_found", "Sponsorship not found.");
+  return s;
+}
+
+/**
+ * Submits a sponsored onboarding signed by the wallet and the sponsor. It is
+ * checked again first, operation by operation, against what was prepared:
+ * Rampart submits nothing signed with a sponsor key that isn't exactly the
+ * onboarding it prepared.
+ */
+export async function submitSponsorship(caller: Caller, id: string, signedXdr: string, now = new Date()): Promise<Sponsorship> {
+  const s = await getSponsorship(caller, id);
+  if (s.status !== "PREPARED") throw conflict("sponsorship_not_pending", `This sponsorship is ${s.status}, not waiting to be submitted.`);
+  if (s.expiresAt <= now) {
+    await db().sponsorship.update({ where: { id }, data: { status: "FAILED", failureReason: "expired before it was submitted" } });
+    throw conflict("sponsorship_expired", "This sponsorship expired before it was submitted. Ask for a new one.");
+  }
+  // The session must still be open and the project's sponsor unchanged.
+  const session = await getSession(caller, s.sessionId);
+  if (assertEligible(caller, session, s.walletAddress) !== s.sponsorAccount) {
+    throw conflict("sponsor_changed", "The project's sponsor account changed after this sponsorship was prepared.");
+  }
+
+  let tx: Transaction;
+  try {
+    const parsed = TransactionBuilder.fromXDR(signedXdr, networkPassphrase());
+    if (parsed instanceof FeeBumpTransaction) throw new Error("fee bump");
+    tx = parsed;
+  } catch {
+    throw badRequest("invalid_xdr", "signed_xdr is not a transaction for this network.");
+  }
+  const problems = checkSponsoredOnboarding(tx, {
+    sponsor: s.sponsorAccount,
+    wallet: s.walletAddress,
+    asset: { code: s.assetCode, issuer: s.assetIssuer },
+    createAccount: s.createAccount,
+    sequence: s.sequence,
+    maxFeeStroops: limitsOf(caller.project).maxFeeStroops,
+    feeStroops: s.feeStroops,
+    maxTime: Math.floor(s.expiresAt.getTime() / 1000),
+  });
+  if (problems.length === 0 && Buffer.from(tx.hash()).toString("hex") !== s.txHash) {
+    problems.push("the transaction is not the one prepared");
+  }
+  if (problems.length) {
+    throw badRequest("sponsorship_mismatch", "The signed transaction is not the onboarding that was prepared.", problems);
+  }
+  const missing = [
+    ...(signedBy(tx, s.sponsorAccount) ? [] : ["sponsor"]),
+    ...(signedBy(tx, s.walletAddress) ? [] : ["wallet"]),
+  ];
+  if (missing.length) {
+    throw badRequest("missing_signature", `The transaction still needs the ${missing.join(" and the ")}'s signature.`, { missing });
+  }
+
+  // Claim it, so two submissions can't both go out.
+  const claimed = await db().sponsorship.updateMany({ where: { id, status: "PREPARED" }, data: { status: "SUBMITTED", submittedAt: now } });
+  if (claimed.count === 0) throw conflict("sponsorship_not_pending", "This sponsorship is already being submitted.");
+
+  let result: Awaited<ReturnType<ReturnType<typeof horizonClient>["submit"]>>;
+  try {
+    result = await horizonClient().submit(signedXdr);
+  } catch {
+    // Unknown outcome: it stays SUBMITTED and keeps holding its place.
+    throw upstream("stellar_unavailable", "Could not reach Stellar. The transaction may still be applied; check the sponsorship again.");
+  }
+  if (!result.successful) {
+    const codes = (result.extras as { result_codes?: unknown } | undefined)?.result_codes;
+    const updated = await db().sponsorship.update({
+      where: { id },
+      data: { status: "FAILED", failureReason: `Stellar rejected it: ${JSON.stringify(codes ?? "unknown")}` },
+    });
+    throw upstream("stellar_submit_failed", "Stellar rejected the onboarding transaction.", { sponsorship: serializeSponsorship(updated), result_codes: codes });
+  }
+  return db().sponsorship.update({ where: { id }, data: { status: "CONFIRMED", confirmedAt: new Date() } });
 }
 
 export function serializeSponsorship(s: Sponsorship) {

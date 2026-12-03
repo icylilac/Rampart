@@ -1,5 +1,5 @@
 import type { Project } from "@prisma/client";
-import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
+import { Account, Asset, Keypair, Operation, TransactionBuilder, type Transaction } from "@stellar/stellar-sdk";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildServer } from "../src/app";
@@ -405,3 +405,173 @@ describe("limits", () => {
     expect((await prepare(g, w2, s2.id, { fee_stroops: 501 })).body.error?.code).toBe("fee_above_ceiling");
   });
 });
+
+// ------------------------------------------------------------------ submit
+
+describe("submitting a sponsored onboarding", () => {
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await makeProject();
+  });
+
+  const parse = (xdr: string) => TransactionBuilder.fromXDR(xdr, networkPassphrase()) as Transaction;
+
+  async function submit(id: string, signedXdr: string) {
+    const res = await app.inject({ method: "POST", url: `/v1/sponsorships/${id}/submit`, headers: auth(f.liveKey), payload: { signed_xdr: signedXdr } });
+    return { status: res.statusCode, body: res.json() as { status?: string; failure_reason?: string | null; error?: { code: string; details?: unknown } } };
+  }
+
+  async function prepared(ip: string) {
+    const r = await onboard(f, ip);
+    expect(r.status).toBe(200);
+    return { ...r, s: r.body.sponsorship! };
+  }
+
+  /** Re-signs a modified copy of the prepared transaction with both keys, as a careless sponsor would. */
+  function tamper(xdr: string, wallet: Keypair, edit: (b: TransactionBuilder) => TransactionBuilder, opts: { fee?: string; sequence?: string } = {}) {
+    const tx = parse(xdr);
+    const b = new TransactionBuilder(new Account(tx.source, String(BigInt(opts.sequence ?? tx.sequence) - 1n)), {
+      fee: opts.fee ?? String(Number(tx.fee) / tx.operations.length),
+      networkPassphrase: networkPassphrase(),
+      timebounds: tx.timeBounds!,
+    });
+    const rebuilt = edit(b).build();
+    rebuilt.sign(f.sponsor, wallet);
+    return rebuilt.toXDR();
+  }
+
+  it("submits it once the wallet and the sponsor have signed", async () => {
+    const { s, wallet } = await prepared("10.0.0.1");
+    const tx = parse(s.xdr);
+    tx.sign(wallet, f.sponsor);
+    const r = await submit(s.id, tx.toXDR());
+    expect(r.status).toBe(200);
+    expect(r.body.status).toBe("CONFIRMED");
+    expect(submitted).toEqual([tx.toXDR()]);
+
+    const again = await submit(s.id, tx.toXDR());
+    expect(again.status).toBe(409);
+    expect(again.body.error?.code).toBe("sponsorship_not_pending");
+    expect(submitted).toHaveLength(1);
+
+    const read = await app.inject({ method: "GET", url: `/v1/sponsorships/${s.id}`, headers: auth(f.liveKey) });
+    expect(read.json().status).toBe("CONFIRMED");
+  });
+
+  it("refuses it without the sponsor's or the wallet's signature", async () => {
+    const { s, wallet } = await prepared("10.0.0.2");
+    const walletOnly = parse(s.xdr);
+    walletOnly.sign(wallet);
+    const r = await submit(s.id, walletOnly.toXDR());
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatchObject({ code: "missing_signature", details: { missing: ["sponsor"] } });
+
+    const sponsorOnly = parse(s.xdr);
+    sponsorOnly.sign(f.sponsor);
+    expect((await submit(s.id, sponsorOnly.toXDR())).body.error).toMatchObject({ details: { missing: ["wallet"] } });
+
+    const strangers = parse(s.xdr);
+    strangers.sign(Keypair.random(), Keypair.random());
+    expect((await submit(s.id, strangers.toXDR())).body.error).toMatchObject({ details: { missing: ["sponsor", "wallet"] } });
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("refuses an extra operation, even signed by both", async () => {
+    const { s, wallet } = await prepared("10.0.0.3");
+    const tx = parse(s.xdr);
+    const xdr = tamper(s.xdr, wallet, (b) => {
+      for (const op of tx.operations.slice(0, 3)) b.addOperation(rebuild(op));
+      b.addOperation(Operation.payment({ destination: wallet.publicKey(), asset: Asset.native(), amount: "500", source: f.sponsor.publicKey() }));
+      return b.addOperation(rebuild(tx.operations[3]));
+    });
+    const r = await submit(s.id, xdr);
+    expect(r.status).toBe(400);
+    expect(r.body.error?.code).toBe("sponsorship_mismatch");
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("refuses a different fee or sequence number", async () => {
+    const { s, wallet } = await prepared("10.0.0.4");
+    const ops = parse(s.xdr).operations;
+    const same = (b: TransactionBuilder) => ops.reduce((acc, op) => acc.addOperation(rebuild(op)), b);
+
+    const higherFee = await submit(s.id, tamper(s.xdr, wallet, same, { fee: "2500" }));
+    expect(higherFee.body.error?.code).toBe("sponsorship_mismatch");
+    expect(higherFee.body.error?.details).toEqual(["fee is 10000 stroops, expected 400"]);
+
+    const overCeiling = await submit(s.id, tamper(s.xdr, wallet, same, { fee: "2501" }));
+    expect(overCeiling.body.error?.details).toEqual(["fee is 10004 stroops, above the ceiling of 10000"]);
+
+    const otherSeq = await submit(s.id, tamper(s.xdr, wallet, same, { sequence: "4002" }));
+    expect(otherSeq.body.error?.details).toEqual(["sequence number is 4002, expected 4001"]);
+    expect(submitted).toHaveLength(0);
+  });
+
+  it("refuses a fee-bump wrapper and garbage", async () => {
+    const { s, wallet } = await prepared("10.0.0.5");
+    const tx = parse(s.xdr);
+    tx.sign(wallet, f.sponsor);
+    const bump = TransactionBuilder.buildFeeBumpTransaction(f.sponsor, "5000", tx, networkPassphrase());
+    bump.sign(f.sponsor);
+    expect((await submit(s.id, bump.toXDR())).body.error?.code).toBe("invalid_xdr");
+    expect((await submit(s.id, "AAAA")).body.error?.code).toBe("invalid_xdr");
+  });
+
+  it("refuses an expired sponsorship and frees its place", async () => {
+    const { s, wallet, session } = await prepared("10.0.0.6");
+    await db().sponsorship.update({ where: { id: s.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    const tx = parse(s.xdr);
+    tx.sign(wallet, f.sponsor);
+    const r = await submit(s.id, tx.toXDR());
+    expect(r.status).toBe(409);
+    expect(r.body.error?.code).toBe("sponsorship_expired");
+    expect((await prepare(f, wallet.publicKey(), session.id, { customer_ip: "10.0.0.6" })).status).toBe(200);
+  });
+
+  it("refuses it once the session has closed", async () => {
+    const { s, wallet, session } = await prepared("10.0.0.7");
+    await db().rampSession.update({ where: { id: session.id }, data: { status: "EXPIRED" } });
+    const tx = parse(s.xdr);
+    tx.sign(wallet, f.sponsor);
+    const r = await submit(s.id, tx.toXDR());
+    expect(r.status).toBe(422);
+    expect(r.body.error?.code).toBe("session_not_eligible");
+  });
+
+  it("marks it failed when Stellar rejects it", async () => {
+    const { s, wallet } = await prepared("10.0.0.8");
+    submitResult = { status: 400, body: { extras: { result_codes: { transaction: "tx_bad_seq" } } } };
+    const tx = parse(s.xdr);
+    tx.sign(wallet, f.sponsor);
+    const r = await submit(s.id, tx.toXDR());
+    expect(r.status).toBe(502);
+    expect(r.body.error?.code).toBe("stellar_submit_failed");
+    const row = await db().sponsorship.findUniqueOrThrow({ where: { id: s.id } });
+    expect(row.status).toBe("FAILED");
+    expect(row.failureReason).toContain("tx_bad_seq");
+  });
+
+  it("is only visible to its own project", async () => {
+    const { s } = await prepared("10.0.0.9");
+    const other = await makeProject();
+    const res = await app.inject({ method: "GET", url: `/v1/sponsorships/${s.id}`, headers: auth(other.liveKey) });
+    expect(res.statusCode).toBe(404);
+  });
+});
+
+/** An operation from a parsed transaction, back as XDR for a builder. */
+function rebuild(op: Transaction["operations"][number]) {
+  const o = op as unknown as Record<string, unknown> & { type: string; source?: string };
+  switch (o.type) {
+    case "beginSponsoringFutureReserves":
+      return Operation.beginSponsoringFutureReserves({ sponsoredId: o.sponsoredId as string, source: o.source });
+    case "createAccount":
+      return Operation.createAccount({ destination: o.destination as string, startingBalance: o.startingBalance as string, source: o.source });
+    case "changeTrust":
+      return Operation.changeTrust({ asset: new Asset((o.line as Asset).getCode(), (o.line as Asset).getIssuer()), source: o.source });
+    case "endSponsoringFutureReserves":
+      return Operation.endSponsoringFutureReserves({ source: o.source });
+    default:
+      throw new Error(`unexpected ${o.type}`);
+  }
+}

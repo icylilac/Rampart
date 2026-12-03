@@ -3,7 +3,7 @@
   "installCommand": "npx --yes pnpm@10.34.9 install --frozen-lockfile",
   "buildCommand": "npx --yes pnpm@10.34.9 run vercel-build",
   "outputDirectory": "public",
-  "ignoreCommand": "git diff --quiet ${VERCEL_GIT_PREVIOUS_SHA:-HEAD^} HEAD -- src prisma api scripts/vercel-build.sh vercel.json package.json pnpm-lock.yaml pnpm-workspace.yaml",
+  "ignoreCommand": "sh scripts/vercel-ignore.sh",
   "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
   "regions": ["syd1"],
   "functions": { "api/index.js": { "maxDuration": 30 } }

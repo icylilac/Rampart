@@ -11,31 +11,33 @@ datasource db {
 
 /// A project (tenant) that integrates the ramp API.
 model Project {
-  id                   String            @id @default(uuid())
+  id                   String               @id @default(uuid())
   name                 String
-  webhookUrl           String?           @map("webhook_url")
+  webhookUrl           String?              @map("webhook_url")
   /// AES-256-GCM encrypted secret used to sign outbound webhooks.
-  webhookSecretEnc     String            @map("webhook_secret_enc")
+  webhookSecretEnc     String               @map("webhook_secret_enc")
   /// The dashboard account that manages it; null for projects made with the CLI.
-  ownerId              String?           @map("owner_id")
-  owner                User?             @relation(fields: [ownerId], references: [id])
-  createdAt            DateTime          @default(now()) @map("created_at")
+  ownerId              String?              @map("owner_id")
+  owner                User?                @relation(fields: [ownerId], references: [id])
+  createdAt            DateTime             @default(now()) @map("created_at")
   /// Deleted from the dashboard: hidden, keys revoked, history kept.
-  archivedAt           DateTime?         @map("archived_at")
+  archivedAt           DateTime?            @map("archived_at")
   /// The project's sponsor account (G...) for sponsored onboarding. Its
   /// secret key stays on the project's own server; Rampart never sees it.
-  sponsorAccount       String?           @map("sponsor_account")
+  sponsorAccount       String?              @map("sponsor_account")
   /// Sponsored onboardings (account + USDC trustline) one wallet may ever get.
-  sponsorWalletLimit   Int               @default(1) @map("sponsor_wallet_limit")
+  sponsorWalletLimit   Int                  @default(1) @map("sponsor_wallet_limit")
   /// Sponsorship requests one IP address may make per rolling hour.
-  sponsorIpHourlyLimit Int               @default(5) @map("sponsor_ip_hourly_limit")
+  sponsorIpHourlyLimit Int                  @default(5) @map("sponsor_ip_hourly_limit")
   /// Sponsored onboardings per UTC day (20 x 1.5 XLM = 30 XLM of reserves).
-  sponsorDailyLimit    Int               @default(20) @map("sponsor_daily_limit")
+  sponsorDailyLimit    Int                  @default(20) @map("sponsor_daily_limit")
   /// The most one sponsored transaction may pay in fees, in stroops.
-  sponsorMaxFeeStroops Int               @default(10000) @map("sponsor_max_fee_stroops")
+  sponsorMaxFeeStroops Int                  @default(10000) @map("sponsor_max_fee_stroops")
   apiKeys              ApiKey[]
   sessions             RampSession[]
   deliveries           WebhookDelivery[]
+  sponsorships         Sponsorship[]
+  sponsorshipRequests  SponsorshipRequest[]
 
   @@index([ownerId])
   @@map("projects")
@@ -165,6 +167,7 @@ model RampSession {
   createdAt         DateTime            @default(now()) @map("created_at")
   updatedAt         DateTime            @updatedAt @map("updated_at")
   transitions       SessionTransition[]
+  sponsorships      Sponsorship[]
   events            ProviderEvent[]
 
   @@unique([projectId, livemode, externalReference])
@@ -227,4 +230,67 @@ model WebhookDelivery {
 
   @@index([status, nextAttemptAt])
   @@map("webhook_deliveries")
+}
+
+enum SponsorshipStatus {
+  /// Built and handed out; waiting for the wallet's and the sponsor's signatures.
+  PREPARED
+  /// Sent to Stellar; the result is not known yet.
+  SUBMITTED
+  /// On the ledger: the wallet's account and trustline exist.
+  CONFIRMED
+  /// Stellar rejected it, or it expired unsubmitted.
+  FAILED
+}
+
+/// A sponsored onboarding: one transaction in which the project's sponsor
+/// account pays the reserves for a wallet's account and USDC trustline.
+model Sponsorship {
+  id             String            @id @default(uuid())
+  projectId      String            @map("project_id")
+  project        Project           @relation(fields: [projectId], references: [id])
+  /// The ramp session the onboarding is for.
+  sessionId      String            @map("session_id")
+  session        RampSession       @relation(fields: [sessionId], references: [id])
+  walletAddress  String            @map("wallet_address")
+  sponsorAccount String            @map("sponsor_account")
+  /// The IP address that asked for it.
+  ip             String
+  status         SponsorshipStatus @default(PREPARED)
+  /// true: creates the account and its trustline; false: the trustline only.
+  createAccount  Boolean           @map("create_account")
+  assetCode      String            @map("asset_code")
+  assetIssuer    String            @map("asset_issuer")
+  /// The transaction's sequence number (the sponsor's sequence + 1).
+  sequence       String
+  feeStroops     Int               @map("fee_stroops")
+  /// Reserves the sponsor commits: 1.5 XLM with a new account, else 0.5.
+  reserveXlm     Decimal           @map("reserve_xlm") @db.Decimal(24, 7)
+  /// The unsigned transaction as prepared.
+  xdr            String
+  txHash         String            @map("tx_hash")
+  /// The transaction's maxTime: after this it can never be applied.
+  expiresAt      DateTime          @map("expires_at")
+  submittedAt    DateTime?         @map("submitted_at")
+  confirmedAt    DateTime?         @map("confirmed_at")
+  failureReason  String?           @map("failure_reason")
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  @@index([projectId, walletAddress])
+  @@index([projectId, createdAt])
+  @@index([sessionId])
+  @@map("sponsorships")
+}
+
+/// Every request for a sponsorship, granted or not, for the per-IP limit.
+model SponsorshipRequest {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  project   Project  @relation(fields: [projectId], references: [id])
+  ip        String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([projectId, ip, createdAt])
+  @@map("sponsorship_requests")
 }

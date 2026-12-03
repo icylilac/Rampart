@@ -291,3 +291,117 @@ describe("session eligibility", () => {
     expect(res.json().error.code).toBe("sponsorship_not_supported");
   });
 });
+
+// ------------------------------------------------------------------ limits, each at its boundary
+
+describe("limits", () => {
+  it("per wallet: one sponsored onboarding, ever", async () => {
+    const f = await makeProject();
+    const first = await onboard(f, "192.0.2.1");
+    expect(first.status).toBe(200);
+    expect(first.body.sponsorship).not.toBeNull();
+
+    // The same wallet again, even for a new session and from another IP.
+    const again = await openSession(f, first.wallet.publicKey());
+    const second = await prepare(f, first.wallet.publicKey(), again.id, { customer_ip: "192.0.2.2" });
+    expect(second.status).toBe(409);
+    expect(second.body.error?.code).toBe("sponsorship_wallet_limit");
+
+    // Confirmed, it still counts: "ever" means ever.
+    await db().sponsorship.update({ where: { id: first.body.sponsorship!.id }, data: { status: "CONFIRMED" } });
+    expect((await prepare(f, first.wallet.publicKey(), again.id, { customer_ip: "192.0.2.3" })).status).toBe(409);
+  });
+
+  it("per wallet: an onboarding that failed or expired doesn't count", async () => {
+    const f = await makeProject();
+    const first = await onboard(f, "192.0.2.10");
+    await db().sponsorship.update({ where: { id: first.body.sponsorship!.id }, data: { status: "FAILED" } });
+    const retry = await prepare(f, first.wallet.publicKey(), first.session.id, { customer_ip: "192.0.2.11" });
+    expect(retry.status).toBe(200);
+    await db().sponsorship.update({ where: { id: retry.body.sponsorship!.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    expect((await prepare(f, first.wallet.publicKey(), first.session.id, { customer_ip: "192.0.2.12" })).status).toBe(200);
+  });
+
+  it("per IP: five sponsorship requests an hour, the sixth refused", async () => {
+    const f = await makeProject();
+    for (let i = 1; i <= 5; i++) {
+      const r = await onboard(f, "192.0.2.50");
+      expect(r.status, `request ${i}`).toBe(200);
+    }
+    const sixth = await onboard(f, "192.0.2.50");
+    expect(sixth.status).toBe(429);
+    expect(sixth.body.error?.code).toBe("sponsorship_ip_limit");
+    // Another IP is unaffected.
+    expect((await onboard(f, "192.0.2.51")).status).toBe(200);
+  });
+
+  it("per IP: refused requests count too, and the hour rolls", async () => {
+    const f = await makeProject();
+    const wallet = Keypair.random().publicKey();
+    const closed = await openSession(f, wallet, { status: "COMPLETED" });
+    for (let i = 0; i < 5; i++) expect((await prepare(f, wallet, closed.id, { customer_ip: "192.0.2.60" })).status).toBe(422);
+    expect((await onboard(f, "192.0.2.60")).status).toBe(429);
+
+    // Move every request back just over an hour: the window is empty again.
+    await db().sponsorshipRequest.updateMany({ where: { projectId: f.project.id }, data: { createdAt: new Date(Date.now() - 3601_000) } });
+    expect((await onboard(f, "192.0.2.60")).status).toBe(200);
+  });
+
+  it("per project: twenty sponsored onboardings a UTC day, the twenty-first refused", async () => {
+    const f = await makeProject();
+    for (let i = 1; i <= 20; i++) {
+      const r = await onboard(f, `192.0.2.${100 + Math.ceil(i / 5)}`); // five per IP, so the IP limit stays out of it
+      expect(r.status, `onboarding ${i}`).toBe(200);
+    }
+    const reserves = await db().sponsorship.aggregate({ where: { projectId: f.project.id }, _sum: { reserveXlm: true } });
+    expect(reserves._sum.reserveXlm?.toNumber()).toBe(30); // 20 x 1.5 XLM
+
+    const over = await onboard(f, "192.0.2.120");
+    expect(over.status).toBe(429);
+    expect(over.body.error?.code).toBe("sponsorship_daily_limit");
+
+    // Yesterday's onboardings don't count toward today.
+    const yesterday = new Date(Date.now() - 86400_000);
+    await db().sponsorship.updateMany({ where: { projectId: f.project.id }, data: { createdAt: yesterday } });
+    expect((await onboard(f, "192.0.2.121")).status).toBe(200);
+  });
+
+  it("fee ceiling: 10,000 stroops per transaction, one more refused", async () => {
+    const f = await makeProject();
+    const atCeiling = await onboard(f, "192.0.2.130").then(async ({ wallet, session }) => {
+      await db().sponsorship.deleteMany({ where: { projectId: f.project.id } });
+      return prepare(f, wallet.publicKey(), session.id, { customer_ip: "192.0.2.131", fee_stroops: 10_000 });
+    });
+    expect(atCeiling.status).toBe(200);
+    expect(atCeiling.body.sponsorship!.fee_stroops).toBe(10_000);
+
+    const wallet = Keypair.random().publicKey();
+    const session = await openSession(f, wallet);
+    const over = await prepare(f, wallet, session.id, { customer_ip: "192.0.2.132", fee_stroops: 10_001 });
+    expect(over.status).toBe(400);
+    expect(over.body.error?.code).toBe("fee_above_ceiling");
+
+    const under = await prepare(f, wallet, session.id, { customer_ip: "192.0.2.133", fee_stroops: 399 });
+    expect(under.status).toBe(400);
+    expect(under.body.error?.code).toBe("fee_too_low");
+  });
+
+  it("are set per project", async () => {
+    const f = await makeProject({ sponsorWalletLimit: 2, sponsorIpHourlyLimit: 2, sponsorDailyLimit: 3, sponsorMaxFeeStroops: 500 });
+    const a = await onboard(f, "192.0.2.140");
+    expect(a.status).toBe(200);
+    // A second onboarding for the same wallet is allowed here.
+    expect((await prepare(f, a.wallet.publicKey(), a.session.id, { customer_ip: "192.0.2.140" })).status).toBe(200);
+    expect((await onboard(f, "192.0.2.140")).body.error?.code).toBe("sponsorship_ip_limit");
+    expect((await onboard(f, "192.0.2.141")).status).toBe(200);
+    expect((await onboard(f, "192.0.2.142")).body.error?.code).toBe("sponsorship_daily_limit");
+
+    const g = await makeProject({ sponsorMaxFeeStroops: 500 });
+    const wallet = Keypair.random().publicKey();
+    const session = await openSession(g, wallet);
+    expect((await prepare(g, wallet, session.id, { fee_stroops: 500 })).status).toBe(200);
+    const w2 = Keypair.random().publicKey();
+    const s2 = await openSession(g, w2);
+    expect((await prepare(g, w2, s2.id, { fee_stroops: 501 })).body.error?.code).toBe("fee_above_ceiling");
+  });
+});

@@ -13,6 +13,7 @@ import {
   type RampSession,
   type SessionEvents,
   type SessionStatus,
+  type Sponsorship,
   type WebhookEvent,
 } from "./types.js";
 
@@ -60,10 +61,26 @@ export class Rampart {
     return request(this.opts, "GET", "v1/providers", { retry: true });
   }
 
-  /** Is the wallet ready (account, reserves, trustline)? Includes unsigned fix-up XDR. */
+  /**
+   * Is the wallet ready (account, reserves, trustline)? Includes unsigned fix-up XDR.
+   * With `sponsor`, also prepares a sponsored onboarding. That counts toward
+   * your sponsorship limits, so it is not retried.
+   */
   preflight(params: PreflightParams): Promise<PreflightResult> {
-    return request(this.opts, "POST", "v1/preflight", { body: params, retry: true });
+    return request(this.opts, "POST", "v1/preflight", { body: params, retry: params.sponsor === undefined });
   }
+
+  /** Sponsored onboardings (testnet): see `@rampart/sdk/sponsor` for signing them. */
+  readonly sponsorships = {
+    retrieve: (id: string): Promise<Sponsorship> => request(this.opts, "GET", `v1/sponsorships/${encodeURIComponent(id)}`, { retry: true }),
+
+    /**
+     * Submit the onboarding once the wallet and your sponsor key have both
+     * signed it. Rampart checks it again against what it prepared first.
+     */
+    submit: (id: string, signedXdr: string): Promise<Sponsorship> =>
+      request(this.opts, "POST", `v1/sponsorships/${encodeURIComponent(id)}/submit`, { body: { signed_xdr: signedXdr } }),
+  };
 
   readonly sessions = {
     /**

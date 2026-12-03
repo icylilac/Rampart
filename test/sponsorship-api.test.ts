@@ -575,3 +575,68 @@ function rebuild(op: Transaction["operations"][number]) {
       throw new Error(`unexpected ${o.type}`);
   }
 }
+
+// ------------------------------------------------------------------ sessions and settings
+
+describe("sessions with sponsored_onboarding", () => {
+  async function createSession(key: string, body: Record<string, unknown>) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/sessions",
+      headers: auth(key),
+      payload: { direction: "ON", wallet_address: Keypair.random().publicKey(), fiat_amount: 5, sponsored_onboarding: true, ...body },
+    });
+    return { status: res.statusCode, code: res.json().error?.code as string | undefined };
+  }
+
+  it("is refused for test keys, off-ramps and other assets", async () => {
+    const f = await makeProject();
+    expect(await createSession(f.testKey, {})).toEqual({ status: 400, code: "sponsorship_requires_live_key" });
+    expect(await createSession(f.liveKey, { provider: "ANCHOR", direction: "OFF", crypto_amount: 5 })).toMatchObject({ code: "sponsorship_not_supported" });
+    expect(await createSession(f.liveKey, { provider: "ANCHOR", asset: "XLM", anchor_domain: "testanchor.stellar.org" })).toMatchObject({
+      code: "sponsorship_not_supported",
+    });
+  });
+
+  it("is refused for a project without a sponsor", async () => {
+    const f = await makeProject({ sponsorAccount: null });
+    expect(await createSession(f.liveKey, { provider: "ANCHOR", anchor_domain: "testanchor.stellar.org" })).toEqual({
+      status: 400,
+      code: "sponsor_not_configured",
+    });
+  });
+
+  it("without it, a wallet with no account still fails pre-flight", async () => {
+    const f = await makeProject();
+    expect(await createSession(f.liveKey, { provider: "ANCHOR", anchor_domain: "testanchor.stellar.org", sponsored_onboarding: false })).toEqual({
+      status: 422,
+      code: "preflight_failed",
+    });
+  });
+});
+
+describe("dashboard sponsorship settings", () => {
+  it("lets the owner set the sponsor account and limits, and refuses secret keys", async () => {
+    const { randomUUID } = await import("node:crypto");
+    const { sha256Hex } = await import("../src/lib/crypto");
+    const user = await db().user.create({ data: { email: `sponsor-${randomUUID()}@example.com` } });
+    const token = `rds_${randomUUID().replace(/-/g, "")}`;
+    await db().userSession.create({ data: { userId: user.id, tokenHash: sha256Hex(token), method: "supabase", expiresAt: new Date(Date.now() + 86_400_000) } });
+    const f = await makeProject({ ownerId: user.id, sponsorAccount: null });
+    const patch = (sponsorship: Record<string, unknown>) =>
+      app.inject({ method: "PATCH", url: `/v1/dashboard/projects/${f.project.id}`, headers: auth(token), payload: { sponsorship } });
+
+    const sponsor = Keypair.random();
+    const ok = await patch({ sponsor_account: sponsor.publicKey(), per_wallet: 1, per_ip_per_hour: 3, per_day: 10, max_fee_stroops: 2000 });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().sponsorship).toEqual({ sponsor_account: sponsor.publicKey(), per_wallet: 1, per_ip_per_hour: 3, per_day: 10, max_fee_stroops: 2000 });
+
+    expect((await patch({ sponsor_account: sponsor.secret() })).statusCode).toBe(400);
+    expect((await patch({ max_fee_stroops: 399 })).statusCode).toBe(400);
+    expect((await patch({ per_day: -1 })).statusCode).toBe(400);
+
+    const off = await patch({ sponsor_account: null });
+    expect(off.json().sponsorship.sponsor_account).toBeNull();
+    expect(off.json().sponsorship.per_day).toBe(10);
+  });
+});

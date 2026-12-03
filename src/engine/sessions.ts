@@ -34,7 +34,7 @@ export type CreateSessionInput = {
 };
 
 let horizon: HorizonClient | undefined;
-const horizonClient = () => (horizon ??= new HorizonClient());
+export const horizonClient = () => (horizon ??= new HorizonClient());
 
 /** Tests can replace Horizon so the engine never touches the network. */
 export function setHorizonClient(client: HorizonClient) {

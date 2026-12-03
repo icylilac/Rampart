@@ -20,6 +20,12 @@ export type PreflightResult = {
   xlm: { balance: string; minimum: string; spendable: string } | null;
   assetBalance: string | null;
   issues: PreflightIssue[];
+  /**
+   * What a sponsored onboarding would add for an on-ramp of an issued asset
+   * (USDC): the account and the trustline, or the trustline alone. null when
+   * there is nothing to add.
+   */
+  onboarding: { create_account: boolean; add_trustline: boolean } | null;
 };
 
 function minimumBalance(acct: HorizonAccount, extraSubentries = 0): number {
@@ -50,9 +56,20 @@ export function buildTrustlineXdr(acct: HorizonAccount, asset: AssetRef): string
  */
 export async function preflight(
   horizon: HorizonClient,
-  params: { wallet: string; asset: AssetRef; direction: "ON" | "OFF"; cryptoAmount?: number },
+  params: {
+    wallet: string;
+    asset: AssetRef;
+    direction: "ON" | "OFF";
+    cryptoAmount?: number;
+    /**
+     * A sponsor will pay the reserve and the fee for a missing trustline, so
+     * the wallet needn't hold XLM for them.
+     */
+    sponsored?: boolean;
+  },
 ): Promise<PreflightResult> {
-  const { wallet, asset, direction, cryptoAmount } = params;
+  const { wallet, asset, direction, cryptoAmount, sponsored = false } = params;
+  const onboardable = direction === "ON" && !isNative(asset);
   const acct = await horizon.account(wallet);
   if (!acct) {
     return {
@@ -61,6 +78,7 @@ export async function preflight(
       asset,
       xlm: null,
       assetBalance: null,
+      onboarding: onboardable ? { create_account: true, add_trustline: true } : null,
       issues: [
         {
           code: "account_not_found",
@@ -79,11 +97,12 @@ export async function preflight(
     : acct.balances.find((b) => b.asset_code === asset.code && b.asset_issuer === asset.issuer);
 
   const needsTrustline = !isNative(asset) && !line;
-  const minimum = minimumBalance(acct, needsTrustline ? 1 : 0);
+  // A sponsored trustline's reserve is the sponsor's, not the wallet's.
+  const minimum = minimumBalance(acct, needsTrustline && !sponsored ? 1 : 0);
   // Room for a couple of transaction fees on top of the reserve, when the
   // wallet has to send a transaction: an off-ramp payment or a new trustline.
   // An on-ramp into an existing trustline only receives, so it needs none.
-  const walletSigns = direction === "OFF" || needsTrustline;
+  const walletSigns = direction === "OFF" || (needsTrustline && !sponsored);
   const required = minimum + (walletSigns ? 0.01 : 0);
   const spendable = Math.max(0, xlmBalance - xlmLiabilities - minimumBalance(acct));
 
@@ -137,5 +156,6 @@ export async function preflight(
     xlm: { balance: fmt(xlmBalance), minimum: fmt(minimum), spendable: fmt(spendable) },
     assetBalance,
     issues,
+    onboarding: onboardable && needsTrustline ? { create_account: false, add_trustline: true } : null,
   };
 }

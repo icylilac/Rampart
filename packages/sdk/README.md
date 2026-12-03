@@ -63,6 +63,45 @@ app.post("/hooks/ramp", express.raw({ type: "application/json" }), (req, res) =>
 
 Treat a session as delivered only when `onchain_verified` is `true`: Rampart checks the delivery on Stellar instead of trusting the provider's "completed".
 
+### Sponsored onboarding (testnet)
+
+A wallet that doesn't exist yet can still receive a SEP-24 USDC deposit: your
+sponsor account pays the reserves for its account and trustline (1.5 XLM).
+Rampart prepares the transaction; you check it and sign it with your sponsor
+key, which never leaves your server. `@rampart/sdk/sponsor` needs
+`@stellar/stellar-sdk` 17.
+
+```ts
+import { signSponsoredOnboarding } from "@rampart/sdk/sponsor";
+
+const session = await ramp.sessions.create({
+  direction: "ON", provider: "ANCHOR", anchor_domain: "testanchor.stellar.org",
+  wallet_address, crypto_amount: 10, sponsored_onboarding: true,
+});
+const { sponsorship } = await ramp.preflight({
+  wallet_address,
+  sponsor: { session_id: session.id, customer_ip: req.ip },
+});
+
+if (sponsorship) {
+  const walletSigned = await signInTheBrowser(sponsorship.xdr);   // the wallet signs first
+  // Throws RampartSponsorshipError, and signs nothing, unless it is exactly the
+  // onboarding for this wallet: no extra operations, sources, assets, fees.
+  const signed = signSponsoredOnboarding(walletSigned, process.env.SPONSOR_SECRET!, {
+    wallet: wallet_address,          // from your own records
+    sequence: sponsorship.sequence,
+    maxFeeStroops: 10_000,
+  });
+  await ramp.sponsorships.submit(sponsorship.id, signed);         // CONFIRMED
+}
+```
+
+Limits per project (defaults; change them in the dashboard): one onboarding per
+wallet ever, five requests per IP an hour, twenty onboardings a UTC day (30 XLM
+of reserves), 10,000 stroops of fees per transaction. Refusals come back as
+`RampartError` with `sponsorship_wallet_limit`, `sponsorship_ip_limit`,
+`sponsorship_daily_limit`, `fee_above_ceiling` or `session_not_eligible`.
+
 ## Browser
 
 ```ts

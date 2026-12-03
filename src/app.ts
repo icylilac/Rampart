@@ -27,7 +27,7 @@ import { WebhookSignatureError } from "./providers/types";
 import { HorizonClient } from "./stellar/horizon";
 import { resolveAsset, usdc } from "./stellar/network";
 import { preflight } from "./stellar/preflight";
-import { prepareSponsorship, serializeSponsorship } from "./engine/sponsorship";
+import { getSponsorship, prepareSponsorship, serializeSponsorship, submitSponsorship } from "./engine/sponsorship";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -327,6 +327,20 @@ export function buildServer(): FastifyInstance {
       const { id } = idParams.parse(request.params);
       const { signed_xdr } = signedXdrBody.parse(request.body);
       return serializeSession(await submitTransaction(await getSession(caller, id), signed_xdr));
+    });
+
+    app.get("/v1/sponsorships/:id", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      return serializeSponsorship(await getSponsorship(caller, id));
+    });
+
+    // The onboarding signed by the wallet and the sponsor: checked again, then sent to Stellar.
+    app.post("/v1/sponsorships/:id/submit", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const { signed_xdr } = signedXdrBody.parse(request.body);
+      return serializeSponsorship(await submitSponsorship(caller, id, signed_xdr));
     });
 
     app.post("/v1/sandbox/sessions/:id/advance", async (request) => {

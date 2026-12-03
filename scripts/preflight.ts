@@ -35,6 +35,10 @@ async function main() {
     console.log(`  - [${issue.code}] ${issue.message}`);
     if (issue.code === "missing_trustline") console.log(`    Sign and submit this XDR to add the trustline:\n    ${issue.xdr}`);
   }
+  if (result.onboarding) {
+    const adds = result.onboarding.create_account ? "the account and the trustline (1.5 XLM of reserves)" : "the trustline (0.5 XLM of reserves)";
+    console.log(`\nOn testnet, a sponsored onboarding can add ${adds}; see POST /v1/preflight with "sponsor".`);
+  }
   process.exit(result.ready ? 0 : 1);
 }
 

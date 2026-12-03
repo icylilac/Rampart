@@ -10,7 +10,13 @@ export type NewProject = {
 };
 
 /** A project with a live key, a test key and a webhook secret. Used by the CLI and the dashboard. */
-export async function createProject(input: { name: string; webhookUrl?: string | null; ownerId?: string }): Promise<NewProject> {
+export async function createProject(input: {
+  name: string;
+  webhookUrl?: string | null;
+  ownerId?: string;
+  /** Public key of the account that sponsors onboarding (testnet). */
+  sponsorAccount?: string | null;
+}): Promise<NewProject> {
   const live = newApiKey("LIVE");
   const test = newApiKey("TEST");
   const webhookSecret = newWebhookSecret();
@@ -20,6 +26,7 @@ export async function createProject(input: { name: string; webhookUrl?: string |
       webhookUrl: input.webhookUrl ?? null,
       webhookSecretEnc: encrypt(webhookSecret),
       ownerId: input.ownerId ?? null,
+      sponsorAccount: input.sponsorAccount ?? null,
       apiKeys: {
         create: [
           { mode: "LIVE", keyHash: live.hash, prefix: live.prefix },

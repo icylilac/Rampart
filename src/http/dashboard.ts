@@ -61,6 +61,13 @@ const serializeProject = (p: Project & { apiKeys: ApiKey[] }) => ({
   id: p.id,
   name: p.name,
   webhook_url: p.webhookUrl,
+  sponsorship: {
+    sponsor_account: p.sponsorAccount,
+    per_wallet: p.sponsorWalletLimit,
+    per_ip_per_hour: p.sponsorIpHourlyLimit,
+    per_day: p.sponsorDailyLimit,
+    max_fee_stroops: p.sponsorMaxFeeStroops,
+  },
   created_at: p.createdAt.toISOString(),
   api_keys: p.apiKeys.map(serializeKey),
 });
@@ -85,10 +92,30 @@ export function dashboardRoutes(app: FastifyInstance) {
     });
   const projectBody = z.object({ name: z.string().trim().min(1).max(80), webhook_url: webhookUrl.nullish() }).strict();
   // webhook_url null removes the webhook. Deliveries already queued go to the new URL.
+  // Sponsored onboarding: the sponsor's public key (never its secret) and the limits.
+  const sponsorshipPatch = z
+    .object({
+      sponsor_account: z
+        .string()
+        .trim()
+        .refine((v) => isStellarAddress(v), "Must be a Stellar account (G...); the secret key stays on your server.")
+        .nullable()
+        .optional(),
+      per_wallet: z.number().int().min(0).max(10).optional(),
+      per_ip_per_hour: z.number().int().min(0).max(1000).optional(),
+      per_day: z.number().int().min(0).max(1000).optional(),
+      // A full onboarding has four operations at no less than 100 stroops each.
+      max_fee_stroops: z.number().int().min(400).max(1_000_000).optional(),
+    })
+    .strict();
   const projectPatch = z
-    .object({ name: z.string().trim().min(1).max(80).optional(), webhook_url: webhookUrl.nullable().optional() })
+    .object({
+      name: z.string().trim().min(1).max(80).optional(),
+      webhook_url: webhookUrl.nullable().optional(),
+      sponsorship: sponsorshipPatch.optional(),
+    })
     .strict()
-    .refine((b) => b.name !== undefined || b.webhook_url !== undefined, "Send a name or a webhook_url.");
+    .refine((b) => b.name !== undefined || b.webhook_url !== undefined || b.sponsorship !== undefined, "Send a name, a webhook_url or sponsorship settings.");
   // Sign-in endpoints get their own, tighter per-IP budget.
   const authLimit =
     cfg.AUTH_RATE_LIMIT_PER_MINUTE > 0
@@ -175,7 +202,15 @@ export function dashboardRoutes(app: FastifyInstance) {
     await ownedProject(user.id, id);
     const project = await db().project.update({
       where: { id },
-      data: { name: b.name, webhookUrl: b.webhook_url },
+      data: {
+        name: b.name,
+        webhookUrl: b.webhook_url,
+        sponsorAccount: b.sponsorship?.sponsor_account,
+        sponsorWalletLimit: b.sponsorship?.per_wallet,
+        sponsorIpHourlyLimit: b.sponsorship?.per_ip_per_hour,
+        sponsorDailyLimit: b.sponsorship?.per_day,
+        sponsorMaxFeeStroops: b.sponsorship?.max_fee_stroops,
+      },
       include: { apiKeys: { orderBy: { createdAt: "asc" } } },
     });
     return serializeProject(project);

@@ -31,7 +31,15 @@ export type CreateSessionInput = {
   lang?: string;
   sandboxScenario?: string;
   skipPreflight?: boolean;
+  /**
+   * The wallet's account and USDC trustline will be added by a sponsored
+   * onboarding (testnet, ANCHOR deposits): pre-flight lets their absence pass.
+   */
+  sponsoredOnboarding?: boolean;
 };
+
+/** Pre-flight issues a sponsored onboarding resolves. */
+const ONBOARDING_ISSUES = new Set(["account_not_found", "missing_trustline"]);
 
 let horizon: HorizonClient | undefined;
 export const horizonClient = () => (horizon ??= new HorizonClient());
@@ -113,6 +121,21 @@ export async function createSession(
     if (existing) return { session: assertSameRequest(existing, input, chosen, asset), created: false };
   }
 
+  if (input.sponsoredOnboarding) {
+    if (!caller.livemode) {
+      throw badRequest("sponsorship_requires_live_key", "Sponsored onboarding is for live keys; test-mode wallets needn't exist.");
+    }
+    if (config().STELLAR_NETWORK !== "TESTNET") {
+      throw new ApiError(403, "sponsorship_testnet_only", "Sponsored onboarding is only available on testnet.");
+    }
+    if (chosen !== "ANCHOR" || input.direction !== "ON" || asset.code !== "USDC") {
+      throw badRequest("sponsorship_not_supported", "Sponsored onboarding is only for USDC deposits through an anchor (ANCHOR, ON).");
+    }
+    if (!caller.project.sponsorAccount) {
+      throw badRequest("sponsor_not_configured", "Set the project's sponsor account before asking for sponsored onboarding.");
+    }
+  }
+
   // Pre-flight (live only; sandbox wallets needn't exist).
   if (caller.livemode && !input.skipPreflight) {
     const pf = await preflight(horizonClient(), {
@@ -120,8 +143,10 @@ export async function createSession(
       asset,
       direction: input.direction,
       cryptoAmount: input.cryptoAmount,
+      sponsored: input.sponsoredOnboarding,
     });
-    if (!pf.ready) {
+    const blocking = input.sponsoredOnboarding ? pf.issues.filter((i) => !ONBOARDING_ISSUES.has(i.code)) : pf.issues;
+    if (blocking.length > 0) {
       throw new ApiError(422, "preflight_failed", "The wallet is not ready for this ramp. Resolve the issues and try again.", pf);
     }
   }

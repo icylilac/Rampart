@@ -120,6 +120,11 @@ export type CreateSessionParams = {
   /** Test mode only. */
   sandbox_scenario?: SandboxScenario;
   skip_preflight?: boolean;
+  /**
+   * The wallet's account and USDC trustline will come from a sponsored
+   * onboarding (testnet, ANCHOR deposits): their absence doesn't fail pre-flight.
+   */
+  sponsored_onboarding?: boolean;
 };
 
 export type ListSessionsParams = {
@@ -144,6 +149,18 @@ export type PreflightParams = {
   asset?: string;
   direction?: Direction;
   crypto_amount?: number | string;
+  /**
+   * Prepare a sponsored onboarding (account + USDC trustline) for this
+   * session's wallet, paid for by your project's sponsor account. Testnet,
+   * USDC on-ramps through an anchor only.
+   */
+  sponsor?: {
+    session_id: string;
+    /** The end user's IP, for the per-IP limit. Defaults to your server's. */
+    customer_ip?: string;
+    /** Total fee in stroops; at most your project's ceiling (default 10,000). */
+    fee_stroops?: number;
+  };
 };
 
 export type PreflightIssue =
@@ -161,6 +178,44 @@ export type PreflightResult = {
   xlm: { balance: string; minimum: string; spendable: string } | null;
   assetBalance: string | null;
   issues: PreflightIssue[];
+  /** What a sponsored onboarding would add for a USDC on-ramp; null when nothing. */
+  onboarding: { create_account: boolean; add_trustline: boolean } | null;
+  /** Only when `sponsor` was sent: the prepared onboarding, or null when none is needed. */
+  sponsorship?: Sponsorship | null;
+};
+
+export type SponsorshipStatus = "PREPARED" | "SUBMITTED" | "CONFIRMED" | "FAILED";
+
+/**
+ * A sponsored onboarding: one transaction in which your sponsor account pays
+ * the reserves (1.5 XLM, or 0.5 for a trustline alone) for a wallet's account
+ * and USDC trustline. The wallet and your sponsor key both sign `xdr`; check
+ * it with `signSponsoredOnboarding` from `@rampart/sdk/sponsor` first.
+ */
+export type Sponsorship = {
+  id: string;
+  object: "sponsorship";
+  status: SponsorshipStatus;
+  session_id: string;
+  wallet_address: string;
+  sponsor_account: string;
+  /** true: creates the account and its trustline; false: the trustline only. */
+  create_account: boolean;
+  asset: Asset;
+  /** The transaction's sequence number (the sponsor's + 1). */
+  sequence: string;
+  fee_stroops: number;
+  reserve_xlm: string;
+  /** The unsigned transaction. */
+  xdr: string;
+  network_passphrase: string;
+  tx_hash: string;
+  /** After this the transaction can no longer be applied. */
+  expires_at: string;
+  submitted_at: string | null;
+  confirmed_at: string | null;
+  failure_reason: string | null;
+  created_at: string;
 };
 
 export type ProviderCapabilities = {

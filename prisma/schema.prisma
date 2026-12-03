@@ -11,20 +11,31 @@ datasource db {
 
 /// A project (tenant) that integrates the ramp API.
 model Project {
-  id               String            @id @default(uuid())
-  name             String
-  webhookUrl       String?           @map("webhook_url")
+  id                   String            @id @default(uuid())
+  name                 String
+  webhookUrl           String?           @map("webhook_url")
   /// AES-256-GCM encrypted secret used to sign outbound webhooks.
-  webhookSecretEnc String            @map("webhook_secret_enc")
+  webhookSecretEnc     String            @map("webhook_secret_enc")
   /// The dashboard account that manages it; null for projects made with the CLI.
-  ownerId          String?           @map("owner_id")
-  owner            User?             @relation(fields: [ownerId], references: [id])
-  createdAt        DateTime          @default(now()) @map("created_at")
+  ownerId              String?           @map("owner_id")
+  owner                User?             @relation(fields: [ownerId], references: [id])
+  createdAt            DateTime          @default(now()) @map("created_at")
   /// Deleted from the dashboard: hidden, keys revoked, history kept.
-  archivedAt       DateTime?         @map("archived_at")
-  apiKeys          ApiKey[]
-  sessions         RampSession[]
-  deliveries       WebhookDelivery[]
+  archivedAt           DateTime?         @map("archived_at")
+  /// The project's sponsor account (G...) for sponsored onboarding. Its
+  /// secret key stays on the project's own server; Rampart never sees it.
+  sponsorAccount       String?           @map("sponsor_account")
+  /// Sponsored onboardings (account + USDC trustline) one wallet may ever get.
+  sponsorWalletLimit   Int               @default(1) @map("sponsor_wallet_limit")
+  /// Sponsorship requests one IP address may make per rolling hour.
+  sponsorIpHourlyLimit Int               @default(5) @map("sponsor_ip_hourly_limit")
+  /// Sponsored onboardings per UTC day (20 x 1.5 XLM = 30 XLM of reserves).
+  sponsorDailyLimit    Int               @default(20) @map("sponsor_daily_limit")
+  /// The most one sponsored transaction may pay in fees, in stroops.
+  sponsorMaxFeeStroops Int               @default(10000) @map("sponsor_max_fee_stroops")
+  apiKeys              ApiKey[]
+  sessions             RampSession[]
+  deliveries           WebhookDelivery[]
 
   @@index([ownerId])
   @@map("projects")

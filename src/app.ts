@@ -66,6 +66,7 @@ const createSessionBody = z
     lang: z.string().trim().max(10).optional(),
     sandbox_scenario: z.string().trim().optional(),
     skip_preflight: z.boolean().optional(),
+    sponsored_onboarding: z.boolean().optional(),
   })
   .strict()
   .refine((b) => b.fiat_amount !== undefined || b.crypto_amount !== undefined, {
@@ -245,6 +246,7 @@ export function buildServer(): FastifyInstance {
         lang: b.lang,
         sandboxScenario: b.sandbox_scenario,
         skipPreflight: b.skip_preflight,
+        sponsoredOnboarding: b.sponsored_onboarding,
       });
       return reply.status(created ? 201 : 200).send(serializeSession(session, { clientSecret }));
     });

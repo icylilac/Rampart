@@ -45,6 +45,61 @@ export function isStellarAsset(id: AssetId, asset: AssetRef): boolean {
   return id === stellarAssetId(asset);
 }
 
+// ------------------------------------------------------------------ the normalized quote
+
+/**
+ * Indicative: a price to show, not a promise (SEP-38 GET /price).
+ * Firm: the provider holds the price until `expires_at` (SEP-38 POST /quote).
+ */
+export type QuoteType = "indicative" | "firm";
+
+/** Providers that quote. MoonPay and Stripe price inside their own checkout. */
+export type QuoteProvider = "ANCHOR" | "SANDBOX";
+
+export type QuoteFee = {
+  total: string;
+  asset: AssetId;
+  details: { name: string; description: string | null; amount: string }[] | null;
+};
+
+/**
+ * One quote, whoever gave it. SEP-38's price formulas hold:
+ * sell_amount = total_price × buy_amount, and `price` excludes the fee.
+ * Fields a provider doesn't supply are null.
+ */
+export type NormalizedQuote = {
+  provider: QuoteProvider;
+  /** The anchor's home domain, for ANCHOR quotes. */
+  anchor_domain: string | null;
+  type: QuoteType;
+  /** ON: fiat in, Stellar asset out. OFF: the reverse. */
+  direction: "ON" | "OFF";
+  sell_asset: AssetId;
+  buy_asset: AssetId;
+  sell_amount: string;
+  buy_amount: string;
+  /** Units of sell_asset per unit of buy_asset, without fees. */
+  price: string | null;
+  /** Units of sell_asset per unit of buy_asset, fees included. */
+  total_price: string | null;
+  fee: QuoteFee | null;
+  /** Firm quotes only: when the provider stops honouring the price. */
+  expires_at: string | null;
+  /** Firm quotes only: the provider's own id for it (SEP-38 quote id). */
+  provider_quote_id: string | null;
+  /** The provider's response as received. */
+  raw: unknown;
+};
+
+/** ON when fiat is sold for a Stellar asset, OFF when a Stellar asset is sold for fiat; null otherwise. */
+export function directionOf(sellAsset: AssetId, buyAsset: AssetId): "ON" | "OFF" | null {
+  const sell = parseAssetId(sellAsset);
+  const buy = parseAssetId(buyAsset);
+  if (sell?.scheme === "iso4217" && buy?.scheme === "stellar") return "ON";
+  if (sell?.scheme === "stellar" && buy?.scheme === "iso4217") return "OFF";
+  return null;
+}
+
 /** Decimal places an amount of the asset is quoted in: 2 for fiat, 7 on Stellar. */
 export const decimalsOf = (id: AssetId) => (id.startsWith("iso4217:") ? 2 : 7);
 

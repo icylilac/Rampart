@@ -28,7 +28,7 @@ import { HorizonClient } from "./stellar/horizon";
 import { resolveAsset, usdc } from "./stellar/network";
 import { preflight } from "./stellar/preflight";
 import { getSponsorship, prepareSponsorship, serializeSponsorship, submitSponsorship } from "./engine/sponsorship";
-import { listQuotes } from "./engine/quotes";
+import { getSessionQuote, listQuotes, selectQuote, serializeSessionQuote, type SignedQuote } from "./engine/quotes";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -123,6 +123,30 @@ const quotesQuery = z
     provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
     anchor_domain: z.string().trim().optional(),
     type: z.enum(["indicative", "firm"]).default("indicative"),
+  })
+  .strict();
+
+/** The quote exactly as GET /v1/quotes returned it; its signature decides whether it was altered. */
+const selectQuoteBody = z
+  .object({
+    quote: z
+      .object({
+        id: z.string(),
+        signature: z.string(),
+        provider: z.string(),
+        type: z.enum(["indicative", "firm"]),
+        direction: z.enum(["ON", "OFF"]),
+        sell_asset: z.string(),
+        buy_asset: z.string(),
+        sell_amount: z.string(),
+        buy_amount: z.string(),
+        project_id: z.string(),
+        livemode: z.boolean(),
+        session_id: z.string().nullable(),
+        selectable_until: z.string(),
+        expires_at: z.string().nullable(),
+      })
+      .passthrough(),
   })
   .strict();
 
@@ -365,6 +389,20 @@ export function buildServer(): FastifyInstance {
         type: q.type,
       });
       return { object: "list", data, errors };
+    });
+
+    // Select a quote from GET /v1/quotes for the session: checked, then bound to it.
+    app.post("/v1/sessions/:id/quote", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const { quote } = selectQuoteBody.parse(request.body);
+      return serializeSessionQuote(await selectQuote(caller, id, quote as unknown as SignedQuote));
+    });
+
+    app.get("/v1/sessions/:id/quote", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      return serializeSessionQuote(await getSessionQuote(caller, id));
     });
 
     app.get("/v1/sponsorships/:id", async (request) => {

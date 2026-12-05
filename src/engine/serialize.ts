@@ -4,6 +4,15 @@ import type { SandboxMeta } from "../providers/sandbox";
 import { config } from "../config";
 import { receiptId } from "../stellar/receipts";
 
+type SessionQuoteSummary = {
+  id: string;
+  quote_id: string;
+  type: "indicative" | "firm";
+  status: string;
+  sep24_quote_id: string | null;
+  note: string | null;
+};
+
 const dec = (v: Prisma.Decimal | null) => (v === null ? null : v.toString());
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
@@ -12,7 +21,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * Never includes provider secrets; the client secret only on creation.
  */
 export function serializeSession(s: RampSession, opts: { clientSecret?: string } = {}) {
-  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta };
+  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta; quote?: SessionQuoteSummary };
   return {
     id: s.id,
     object: "ramp_session" as const,
@@ -34,6 +43,8 @@ export function serializeSession(s: RampSession, opts: { clientSecret?: string }
     onchain_check: s.onchainCheck ?? null,
     failure_reason: s.failureReason,
     receipt: serializeReceipt(s),
+    // The bound quote once used: the quote_id the anchor got, or why it got none.
+    quote: meta.quote ?? null,
     sandbox: meta.sandbox
       ? { scenario: meta.sandbox.scenario, simulating: meta.sandbox.simulating ?? null }
       : undefined,

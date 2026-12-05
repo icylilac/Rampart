@@ -10,8 +10,10 @@ import {
   type MemoType,
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
-import { badRequest, upstream } from "../lib/errors";
+import { ApiError, badRequest, upstream } from "../lib/errors";
+import type { NormalizedQuote } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
+import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -19,6 +21,8 @@ import type {
   CreateInput,
   CreateResult,
   NextAction,
+  QuoteIntent,
+  QuoteOutcome,
   RampProvider,
   SessionContext,
   StatusUpdate,
@@ -30,6 +34,8 @@ export type AnchorInfo = {
   transferServer: string;
   webAuthEndpoint: string;
   signingKey: string;
+  /** SEP-38 quote server (ANCHOR_QUOTE_SERVER), when the anchor publishes one. */
+  quoteServer: string | null;
 };
 
 type Sep24Transaction = {
@@ -46,7 +52,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -75,7 +81,8 @@ export class AnchorProvider implements RampProvider {
   readonly id = "ANCHOR" as const;
 
   constructor(
-    private readonly fetchImpl: FetchLike = fetch,
+    // Looked up on each call, so tests can stand in for the anchor with a stubbed global fetch.
+    private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
     private readonly horizon = new HorizonClient(),
   ) {}
 
@@ -106,7 +113,63 @@ export class AnchorProvider implements RampProvider {
       transferServer: toml.TRANSFER_SERVER_SEP0024.replace(/\/+$/, ""),
       webAuthEndpoint: toml.WEB_AUTH_ENDPOINT,
       signingKey: toml.SIGNING_KEY,
+      quoteServer: toml.ANCHOR_QUOTE_SERVER ? toml.ANCHOR_QUOTE_SERVER.replace(/\/+$/, "") : null,
     };
+  }
+
+  /** The anchor's SEP-38 quote server, or an error saying it has none. */
+  quoteClient(anchor: AnchorInfo): Sep38Client {
+    if (!anchor.quoteServer) {
+      throw badRequest("anchor_quotes_not_supported", `${anchor.domain} does not publish a SEP-38 quote server (ANCHOR_QUOTE_SERVER).`);
+    }
+    return new Sep38Client(anchor.quoteServer, this.fetchImpl);
+  }
+
+  /**
+   * An indicative quote (SEP-38 GET /price) for a pair the anchor lists in
+   * its SEP-38 /info. Give exactly one of the amounts.
+   */
+  async indicativeQuote(
+    domain: string,
+    req: { sellAsset: string; buyAsset: string; sellAmount?: string; buyAmount?: string },
+  ): Promise<NormalizedQuote> {
+    const anchor = await this.discover(domain);
+    const client = this.quoteClient(anchor);
+    if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+      throw badRequest("anchor_pair_not_quoted", `${anchor.domain} does not quote ${req.sellAsset} → ${req.buyAsset}.`);
+    }
+    const priceReq = { sell_asset: req.sellAsset, buy_asset: req.buyAsset, sell_amount: req.sellAmount, buy_amount: req.buyAmount, context: "sep6" as const };
+    return fromSep38Price(await client.price(priceReq), priceReq, anchor.domain);
+  }
+
+  /**
+   * Can this anchor take a SEP-38 quote_id in a SEP-24 deposit or withdraw
+   * of the asset? It must publish a quote server that lists the pair, and its
+   * SEP-24 /info must have the asset enabled for that direction. SEP-24's
+   * /info has no standard quote flag; an anchor that sets
+   * `quotes_supported: false` on the asset is taken at its word.
+   */
+  async sep24QuoteSupport(
+    anchor: AnchorInfo,
+    req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
+  ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
+    if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
+    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
+    const info = res?.ok ? ((await res.json().catch(() => null)) as Record<string, Record<string, Sep24AssetInfo>> | null) : null;
+    if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-24 /info.` };
+    const code = sep24Code(req.assetCode);
+    const entry = info[req.kind]?.[code];
+    if (!entry?.enabled) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info doesn't offer ${code} for ${req.kind}.` };
+    if (entry.quotes_supported === false) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info says ${code} ${req.kind}s don't take quotes.` };
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+        return { supported: false, reason: `${anchor.domain}'s quote server doesn't list ${req.sellAsset} → ${req.buyAsset}.` };
+      }
+    } catch (e) {
+      return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
+    }
+    return { supported: true, client };
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -146,8 +209,38 @@ export class AnchorProvider implements RampProvider {
     }
   }
 
-  /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow. */
-  async completeAuth(session: SessionContext, signedXdr: string): Promise<StatusUpdate> {
+  /**
+   * The firm quote to start the SEP-24 flow with, now that the wallet has a
+   * SEP-10 token: the bound quote if it is already firm, otherwise a new
+   * POST /quote for the bound pair and amount, checked by `intent.accept`.
+   * Never throws: when there is no quote to pass, the outcome says why and
+   * the flow starts without one.
+   */
+  private async firmQuoteFor(anchor: AnchorInfo, kind: "deposit" | "withdraw", assetCode: string, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
+    if (!support.supported) return none(support.reason);
+    if (intent.type === "firm" && intent.providerQuoteId) return { quoteId: intent.providerQuoteId, note: null, firm: null };
+    let firm: NormalizedQuote;
+    try {
+      const q = await support.client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep24" },
+        token,
+      );
+      firm = fromSep38Quote(q, anchor.domain);
+    } catch (e) {
+      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
+    return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow, with the bound quote's id when the anchor takes it. */
+  async completeAuth(session: SessionContext, signedXdr: string, opts: { quote?: QuoteIntent } = {}): Promise<StatusUpdate & { quote?: QuoteOutcome }> {
     const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; challengeHash?: string };
     if (!meta.anchor || !meta.challengeHash) throw badRequest("no_pending_challenge", "This session has no pending SEP-10 challenge.");
     const passphrase = networkPassphrase();
@@ -176,6 +269,18 @@ export class AnchorProvider implements RampProvider {
     if (session.cryptoAmount) body.amount = session.cryptoAmount.toString();
     if (session.direction === "ON") body.claimable_balance_supported = "true";
 
+    let quote: QuoteOutcome | undefined;
+    if (opts.quote) {
+      quote = await this.firmQuoteFor(meta.anchor, kind, session.assetCode, auth.token, opts.quote);
+      if (quote.quoteId) {
+        // SEP-24: with quote_id, `amount` must be the quote's sell_amount, and the off-chain side must match it.
+        body.quote_id = quote.quoteId;
+        body.amount = quote.firm?.sell_amount ?? opts.quote.quotedSellAmount;
+        if (kind === "deposit") body.source_asset = opts.quote.sellAsset;
+        else body.destination_asset = opts.quote.buyAsset;
+      }
+    }
+
     const res = await this.fetchImpl(`${meta.anchor.transferServer}/transactions/${kind}/interactive`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
@@ -192,6 +297,7 @@ export class AnchorProvider implements RampProvider {
       providerRef: started.id,
       secrets: { sep10Token: auth.token },
       nextAction: { type: "open_url", url: started.url },
+      quote,
     };
   }
 
@@ -312,6 +418,11 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+type Sep24AssetInfo = { enabled?: boolean; min_amount?: number; max_amount?: number; quotes_supported?: boolean };
+
+/** SEP-24 calls XLM "native". */
+const sep24Code = (code: string) => (code === "XLM" ? "native" : code);
 
 function toMemo(value?: string, type?: string): Memo | null {
   if (!value) return null;

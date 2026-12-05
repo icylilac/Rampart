@@ -1,0 +1,17 @@
+{
+  "price": "1.0500035",
+  "total_price": "1.1666705555",
+  "sell_amount": "10",
+  "buy_amount": "8.5714",
+  "fee": {
+    "total": "1.00",
+    "asset": "stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+    "details": [
+      {
+        "name": "Sell fee",
+        "description": "Fee related to selling the asset.",
+        "amount": "1.00"
+      }
+    ]
+  }
+}

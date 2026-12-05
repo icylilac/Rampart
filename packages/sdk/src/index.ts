@@ -6,12 +6,16 @@ import {
   type AdvanceResult,
   type CreateSessionParams,
   type List,
+  type ListQuotesParams,
   type ListSessionsParams,
   type PreflightParams,
   type PreflightResult,
   type ProvidersResponse,
+  type Quote,
+  type QuoteList,
   type RampSession,
   type SessionEvents,
+  type SessionQuote,
   type SessionStatus,
   type Sponsorship,
   type WebhookEvent,
@@ -19,6 +23,7 @@ import {
 
 export * from "./types.js";
 export { RampartError, RampartSignatureError, RampartSponsorshipError } from "./errors.js";
+export { canonicalAmount, fiatAssetId, pickQuote, quoteProblems, selectBestQuote, stellarAssetId, type QuoteExpectation } from "./quotes.js";
 export type { FetchLike } from "./http.js";
 
 export type RampartOptions = {
@@ -70,6 +75,16 @@ export class Rampart {
     return request(this.opts, "POST", "v1/preflight", { body: params, retry: params.sponsor === undefined });
   }
 
+  /** Quotes from SEP-38 anchors (live keys) or the sandbox (test keys). */
+  readonly quotes = {
+    /**
+     * Quotes for a trade, or for a session's trade with `session_id`. Anchors
+     * that couldn't quote are listed under `errors`.
+     */
+    list: (params: ListQuotesParams): Promise<QuoteList> =>
+      request(this.opts, "GET", "v1/quotes", { query: params as Record<string, string | number | undefined>, retry: true }),
+  };
+
   /** Sponsored onboardings (testnet): see `@rampart/sdk/sponsor` for signing them. */
   readonly sponsorships = {
     retrieve: (id: string): Promise<Sponsorship> => request(this.opts, "GET", `v1/sponsorships/${encodeURIComponent(id)}`, { retry: true }),
@@ -104,6 +119,17 @@ export class Rampart {
 
     /** Ask the provider for the session's current state right now. */
     refresh: (id: string): Promise<RampSession> => request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/refresh`, { retry: true }),
+
+    /**
+     * Select a quote from `quotes.list` for the session, exactly as it was
+     * returned. Rampart checks its signature, expiry, project, session,
+     * provider, assets and amounts, then binds it to the session.
+     */
+    selectQuote: (id: string, quote: Quote): Promise<SessionQuote> =>
+      request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/quote`, { body: { quote } }),
+
+    /** The quote bound to the session. */
+    quote: (id: string): Promise<SessionQuote> => request(this.opts, "GET", `v1/sessions/${encodeURIComponent(id)}/quote`, { retry: true }),
 
     /** Submit the wallet-signed SEP-10 challenge (next_action: sign_sep10_challenge). */
     submitAnchorAuth: (id: string, signedXdr: string): Promise<RampSession> =>

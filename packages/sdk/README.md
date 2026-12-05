@@ -102,6 +102,54 @@ of reserves), 10,000 stroops of fees per transaction. Refusals come back as
 `RampartError` with `sponsorship_wallet_limit`, `sponsorship_ip_limit`,
 `sponsorship_daily_limit`, `fee_above_ceiling` or `session_not_eligible`.
 
+### Quotes
+
+Show the user what they'll pay and get, then hold the session to it. Live
+keys get quotes from SEP-38 anchors (such as testanchor.stellar.org); test
+keys get the sandbox's, which are deterministic. Every quote has the same
+shape: `provider`, `type` (`indicative` or `firm`), `sell_asset` and
+`buy_asset` as SEP-38 ids (`iso4217:USD`, `stellar:USDC:G...`), the amounts,
+`price`, `total_price`, `fee`, and for firm quotes `expires_at` and
+`provider_quote_id`. Fields a provider doesn't supply are `null`.
+
+```ts
+import { pickQuote, quoteProblems, selectBestQuote } from "@rampart/sdk";
+
+const session = await ramp.sessions.create({
+  direction: "ON", provider: "ANCHOR", anchor_domain: "testanchor.stellar.org",
+  wallet_address, fiat_currency: "USD", fiat_amount: 10,
+});
+
+const { data, errors } = await ramp.quotes.list({ session_id: session.id });
+const best = pickQuote(data, { session });          // most bought per unit sold, among those that fit
+if (best) await ramp.sessions.selectQuote(session.id, best);   // send it exactly as received
+
+// Or in one call; throws no_usable_quote, with each quote's problems, if none fits.
+await selectBestQuote(ramp, session);
+
+quoteProblems(data[0], { session });  // e.g. ["its fiat amount is 12, the session's 10"]
+```
+
+Rampart refuses a quote that was altered (`quote_altered`), has expired
+(`quote_expired`), belongs to another project or session
+(`quote_wrong_project`, `quote_wrong_session`, `quote_already_bound`), or
+doesn't fit the session (`quote_provider_mismatch`, `quote_asset_mismatch`,
+`quote_amount_mismatch`). `quoteProblems` catches all but the first before
+you ask.
+
+When the wallet signs in to the anchor, Rampart gets a firm quote for the
+selected one and passes its `quote_id` into the SEP-24 flow, if the anchor
+takes it. The session says what happened:
+
+```ts
+const authed = await ramp.sessions.submitAnchorAuth(session.id, signedChallenge);
+authed.quote;                       // { type: "firm", status: "USED", sep24_quote_id: "…", note: null }
+await ramp.sessions.quote(session.id);   // the firm quote, its expiry, and the quote as selected
+```
+
+When no `quote_id` could be passed, `sep24_quote_id` is `null` and `note`
+says why; the deposit or withdrawal starts without it.
+
 ## Browser
 
 ```ts

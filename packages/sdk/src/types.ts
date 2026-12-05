@@ -93,6 +93,8 @@ export type RampSession = {
   /** The delivery's on-chain receipt, once recorded (live sessions, when the service has receipts on). */
   receipt: OnchainReceipt | null;
   sandbox?: { scenario: SandboxScenario; simulating: Provider | null };
+  /** The selected quote, once used: the quote_id the anchor's SEP-24 flow got, or why it got none. */
+  quote: SessionQuoteSummary | null;
   expires_at: string | null;
   completed_at: string | null;
   created_at: string;
@@ -216,6 +218,120 @@ export type Sponsorship = {
   confirmed_at: string | null;
   failure_reason: string | null;
   created_at: string;
+};
+
+// ------------------------------------------------------------------ quotes
+
+/** Indicative: a price to show, not a promise. Firm: held by the provider until `expires_at`. */
+export type QuoteType = "indicative" | "firm";
+
+export type QuoteFee = {
+  total: string;
+  /** SEP-38 asset identifier, e.g. "iso4217:USD" or "stellar:USDC:G...". */
+  asset: string;
+  details: { name: string; description: string | null; amount: string }[] | null;
+};
+
+/**
+ * A quote from a SEP-38 anchor or the sandbox, in one shape, signed by
+ * Rampart for your project. Select it for a session exactly as received:
+ * any change to it is refused as `quote_altered`. Fields the provider
+ * doesn't supply are null.
+ */
+export type Quote = {
+  object: "quote";
+  /** Rampart's id for this quote (rq_...). */
+  id: string;
+  provider: "ANCHOR" | "SANDBOX";
+  anchor_domain: string | null;
+  type: QuoteType;
+  direction: Direction;
+  /** SEP-38 asset identifiers: "iso4217:USD", "stellar:USDC:G...", "stellar:native". */
+  sell_asset: string;
+  buy_asset: string;
+  sell_amount: string;
+  buy_amount: string;
+  /** Units of sell_asset per unit of buy_asset, without fees. */
+  price: string | null;
+  /** Units of sell_asset per unit of buy_asset, fees included. */
+  total_price: string | null;
+  fee: QuoteFee | null;
+  /** Firm quotes only. */
+  expires_at: string | null;
+  /** Firm quotes only: the provider's id (the SEP-38 quote id). */
+  provider_quote_id: string | null;
+  livemode: boolean;
+  project_id: string;
+  /** The session it was asked for, if any; only that session can select it. */
+  session_id: string | null;
+  issued_at: string;
+  /** Select it before this: expires_at for a firm quote, five minutes for an indicative one. */
+  selectable_until: string;
+  signature: string;
+  /** The provider's response as received. */
+  raw: unknown;
+};
+
+export type ListQuotesParams =
+  | { session_id: string; type?: QuoteType }
+  | {
+      direction: Direction;
+      /** "USDC" (default) or "XLM". */
+      asset?: string;
+      /** Default "USD". */
+      fiat_currency?: string;
+      /** One of the two. */
+      fiat_amount?: number | string;
+      crypto_amount?: number | string;
+      provider?: Provider;
+      anchor_domain?: string;
+      /** Default "indicative". Live firm quotes come from the anchor when the wallet signs in. */
+      type?: QuoteType;
+    };
+
+export type QuoteList = {
+  object: "list";
+  data: Quote[];
+  /** Anchors that couldn't quote, and why. */
+  errors: { provider: "ANCHOR" | "SANDBOX"; anchor_domain: string | null; code: string; message: string }[];
+};
+
+/** A quote selected for a session and bound to it. */
+export type SessionQuote = {
+  object: "session_quote";
+  id: string;
+  session_id: string;
+  /** SELECTED until the provider's flow starts with it, then USED. */
+  status: "SELECTED" | "USED";
+  quote_id: string;
+  provider: Provider;
+  anchor_domain: string | null;
+  /** An anchor's indicative quote becomes firm when the wallet signs in. */
+  type: QuoteType;
+  direction: Direction;
+  sell_asset: string;
+  buy_asset: string;
+  sell_amount: string;
+  buy_amount: string;
+  price: string | null;
+  total_price: string | null;
+  fee: QuoteFee | null;
+  expires_at: string | null;
+  provider_quote_id: string | null;
+  /** The quote_id sent to the anchor's SEP-24 flow, or a note on why none was. */
+  sep24: { quote_id: string | null; note: string | null };
+  used_at: string | null;
+  created_at: string;
+  raw: unknown;
+};
+
+export type SessionQuoteSummary = {
+  id: string;
+  quote_id: string;
+  type: QuoteType;
+  status: "SELECTED" | "USED";
+  sep24_quote_id: string | null;
+  note: string | null;
 };
 
 export type ProviderCapabilities = {

@@ -406,7 +406,14 @@ export async function submitAnchorAuth(session: RampSession, signedXdr: string):
   if (!p.completeAuth || session.nextAction === null || (session.nextAction as NextAction).type !== "sign_sep10_challenge") {
     throw badRequest("no_pending_challenge", "This session is not waiting for a signed SEP-10 challenge.");
   }
-  const update = await p.completeAuth(withSecrets(session), signedXdr);
+  // A bound quote is checked again (expiry, digest, fit) before the anchor sees it.
+  const quotes = await import("./quotes");
+  const bound = await quotes.quoteForUse(session);
+  const { quote: outcome, ...update } = await p.completeAuth(withSecrets(session), signedXdr, bound ? { quote: quotes.quoteIntent(bound, session) } : {});
+  if (bound) {
+    const used = await quotes.markQuoteUsed(bound, outcome);
+    update.metadata = { ...update.metadata, quote: quotes.sessionQuoteSummary(used) };
+  }
   return (await applyUpdate(session.id, update, "auth", "SEP-10 challenge signed")).session;
 }
 
@@ -428,11 +435,27 @@ export async function advanceSandbox(session: RampSession): Promise<{ session: R
   if (sandbox.waitingForPayment(ctx)) {
     return { session, advanced: false, reason: "waiting_for_payment" };
   }
+  // The first advance stands for the user starting the provider's flow: a
+  // selected quote is checked again and used here, as at an anchor's sign-in.
+  let quote: object | undefined;
+  if (session.status === "AWAITING_USER") {
+    const quotes = await import("./quotes");
+    const bound = await db().sessionQuote.findUnique({ where: { sessionId: session.id } });
+    if (bound?.status === "SELECTED") {
+      await quotes.quoteForUse(session);
+      quote = quotes.sessionQuoteSummary(await quotes.markQuoteUsed(bound, undefined));
+    }
+  }
   const meta = sandbox.advance(ctx);
-  if (!meta) return { session, advanced: false, reason: "scenario_finished" };
+  if (!meta) {
+    const s = quote
+      ? await db().rampSession.update({ where: { id: session.id }, data: { metadata: asJson({ ...((session.metadata ?? {}) as object), quote }) } })
+      : session;
+    return { session: s, advanced: false, reason: "scenario_finished" };
+  }
   const moved = await db().rampSession.update({
     where: { id: session.id },
-    data: { metadata: asJson({ ...((session.metadata ?? {}) as object), sandbox: meta }) },
+    data: { metadata: asJson({ ...((session.metadata ?? {}) as object), sandbox: meta, ...(quote ? { quote } : {}) }) },
   });
   const { processSandboxSession } = await import("./reconciler");
   return { session: await processSandboxSession(moved), advanced: true };

@@ -1,10 +1,21 @@
-import type { Prisma, Provider, RampSession } from "@prisma/client";
+import type { Prisma, Provider, RampSession, SessionQuote } from "@prisma/client";
 import { createHmac } from "node:crypto";
 import { anchorDomains, config } from "../config";
-import { canonicalAmount, fiatAssetId, stellarAssetId, type NormalizedQuote, type QuoteProvider, type QuoteType } from "../domain/quote";
+import {
+  canonicalAmount,
+  fiatAssetId,
+  sameAmount,
+  stellarAssetId,
+  type NormalizedQuote,
+  type QuoteFee,
+  type QuoteProvider,
+  type QuoteType,
+} from "../domain/quote";
 import { hmacHex, safeEqual } from "../lib/crypto";
-import { ApiError, badRequest } from "../lib/errors";
+import { db } from "../lib/db";
+import { ApiError, badRequest, notFound } from "../lib/errors";
 import { anchorProvider } from "../providers/registry";
+import type { NextAction } from "../providers/types";
 import { sandboxQuote } from "../providers/sandbox-quotes";
 import { resolveAsset, type AssetRef } from "../stellar/network";
 import { getSession, type Caller } from "./sessions";
@@ -215,4 +226,217 @@ export function quoteSignatureValid(q: SignedQuote): boolean {
   if (typeof q.signature !== "string" || typeof q.id !== "string") return false;
   const expected = signatureOf(q);
   return safeEqual(q.signature, expected) && q.id === `rq_${expected.slice(0, 32)}`;
+}
+
+// ------------------------------------------------------------------ binding a quote to a session
+
+/** What a binding holds the session to. Its digest covers exactly these. */
+type Bound = {
+  projectId: string;
+  livemode: boolean;
+  sessionId: string;
+  quoteId: string;
+  provider: Provider;
+  anchorDomain: string | null;
+  direction: "ON" | "OFF";
+  type: QuoteType;
+  sellAsset: string;
+  buyAsset: string;
+  sellAmount: string;
+  buyAmount: string;
+  expiresAt: string | null;
+  providerQuoteId: string | null;
+};
+
+export function bindingDigest(b: Bound): string {
+  return hmacHex(
+    quoteKey("binding"),
+    canonicalJson({ ...b, sellAmount: canonicalAmount(b.sellAmount) ?? b.sellAmount, buyAmount: canonicalAmount(b.buyAmount) ?? b.buyAmount }),
+  );
+}
+
+function boundOf(row: SessionQuote): Bound {
+  return {
+    projectId: row.projectId,
+    livemode: row.livemode,
+    sessionId: row.sessionId,
+    quoteId: row.quoteId,
+    provider: row.provider,
+    anchorDomain: row.anchorDomain,
+    direction: row.direction,
+    type: row.type === "FIRM" ? "firm" : "indicative",
+    sellAsset: row.sellAsset,
+    buyAsset: row.buyAsset,
+    sellAmount: row.sellAmount.toString(),
+    buyAmount: row.buyAmount.toString(),
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+    providerQuoteId: row.providerQuoteId,
+  };
+}
+
+const quoteError = (status: number, code: string, message: string, details?: unknown) => new ApiError(status, code, message, details);
+
+/**
+ * Does the quote fit the session: same provider (and anchor), same assets,
+ * the same amounts wherever the session has one? Throws the first mismatch.
+ */
+export function assertQuoteFitsSession(
+  q: { provider: string; anchorDomain: string | null; direction: string; sellAsset: string; buyAsset: string; sellAmount: string; buyAmount: string },
+  session: RampSession,
+): void {
+  if (q.provider !== session.provider || (session.provider === "ANCHOR" && q.anchorDomain !== session.anchorDomain)) {
+    throw quoteError(422, "quote_provider_mismatch", `The quote is from ${q.anchorDomain ?? q.provider}; the session uses ${session.anchorDomain ?? session.provider}.`);
+  }
+  const trade = sessionTrade(session);
+  if (q.direction !== session.direction || q.sellAsset !== trade.sellAsset || q.buyAsset !== trade.buyAsset) {
+    throw quoteError(422, "quote_asset_mismatch", `The quote trades ${q.sellAsset} for ${q.buyAsset}; the session trades ${trade.sellAsset} for ${trade.buyAsset}.`);
+  }
+  const [fiat, crypto] = session.direction === "ON" ? [q.sellAmount, q.buyAmount] : [q.buyAmount, q.sellAmount];
+  const checks = [
+    { field: "fiat_amount", session: dec(session.fiatAmount), quote: fiat },
+    { field: "crypto_amount", session: dec(session.cryptoAmount), quote: crypto },
+  ];
+  for (const c of checks) {
+    if (c.session !== null && !sameAmount(c.session, c.quote)) {
+      throw quoteError(422, "quote_amount_mismatch", `The session's ${c.field} is ${c.session}; the quote has ${c.quote}.`, {
+        field: c.field,
+        session: c.session,
+        quote: c.quote,
+      });
+    }
+  }
+}
+
+/** Before the provider's flow starts: for anchors, until the wallet signs in. */
+function selectable(session: RampSession): boolean {
+  if (session.status !== "CREATED" && session.status !== "AWAITING_USER") return false;
+  if (session.provider === "ANCHOR") return (session.nextAction as NextAction | null)?.type === "sign_sep10_challenge";
+  return true;
+}
+
+/**
+ * Selects a quote for a session and binds it there. Refused when the quote
+ * was altered, was given to another project or session, has expired, or
+ * doesn't fit the session's provider, assets or amounts. Selecting again
+ * replaces the quote, until it has been used.
+ */
+export async function selectQuote(caller: Caller, sessionId: string, quote: SignedQuote, now = new Date()): Promise<SessionQuote> {
+  if (!quoteSignatureValid(quote)) {
+    throw quoteError(400, "quote_altered", "The quote is not as Rampart gave it out: its signature does not match its fields.");
+  }
+  if (quote.project_id !== caller.project.id) {
+    throw quoteError(403, "quote_wrong_project", "The quote was given to another project.");
+  }
+  if (quote.livemode !== caller.livemode) {
+    throw quoteError(422, "quote_wrong_mode", `The quote is a ${quote.livemode ? "live" : "test-mode"} quote; use it with the same kind of key.`);
+  }
+  const session = await getSession(caller, sessionId);
+  if (quote.session_id !== null && quote.session_id !== session.id) {
+    throw quoteError(422, "quote_wrong_session", "The quote was asked for another session.");
+  }
+  if (Date.parse(quote.selectable_until) <= now.getTime() || (quote.expires_at !== null && Date.parse(quote.expires_at) <= now.getTime())) {
+    throw quoteError(409, "quote_expired", `The quote could be selected until ${quote.selectable_until}. Ask for a new one.`);
+  }
+  if (!selectable(session)) {
+    throw quoteError(409, "quote_too_late", "The session's provider flow has already started; a quote can only be selected before it does.");
+  }
+  assertQuoteFitsSession(
+    {
+      provider: quote.provider,
+      anchorDomain: quote.anchor_domain,
+      direction: quote.direction,
+      sellAsset: quote.sell_asset,
+      buyAsset: quote.buy_asset,
+      sellAmount: quote.sell_amount,
+      buyAmount: quote.buy_amount,
+    },
+    session,
+  );
+
+  const bound: Bound = {
+    projectId: caller.project.id,
+    livemode: caller.livemode,
+    sessionId: session.id,
+    quoteId: quote.id,
+    provider: session.provider,
+    anchorDomain: quote.anchor_domain,
+    direction: quote.direction,
+    type: quote.type,
+    sellAsset: quote.sell_asset,
+    buyAsset: quote.buy_asset,
+    sellAmount: quote.sell_amount,
+    buyAmount: quote.buy_amount,
+    expiresAt: quote.expires_at,
+    providerQuoteId: quote.provider_quote_id,
+  };
+  const data = {
+    quoteId: quote.id,
+    provider: session.provider,
+    anchorDomain: quote.anchor_domain,
+    direction: quote.direction,
+    type: quote.type === "firm" ? ("FIRM" as const) : ("INDICATIVE" as const),
+    sellAsset: quote.sell_asset,
+    buyAsset: quote.buy_asset,
+    sellAmount: quote.sell_amount,
+    buyAmount: quote.buy_amount,
+    price: quote.price,
+    totalPrice: quote.total_price,
+    fee: (quote.fee ?? undefined) as Prisma.InputJsonValue | undefined,
+    expiresAt: quote.expires_at ? new Date(quote.expires_at) : null,
+    providerQuoteId: quote.provider_quote_id,
+    selected: JSON.parse(JSON.stringify(quote)) as Prisma.InputJsonValue,
+    raw: (quote.raw ?? undefined) as Prisma.InputJsonValue | undefined,
+    digest: bindingDigest(bound),
+  };
+
+  return db().$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM ramp_sessions WHERE id = ${session.id} FOR UPDATE`;
+    const elsewhere = await tx.sessionQuote.findUnique({ where: { projectId_quoteId: { projectId: caller.project.id, quoteId: quote.id } } });
+    if (elsewhere && elsewhere.sessionId !== session.id) {
+      throw quoteError(409, "quote_already_bound", "The quote is already bound to another session.");
+    }
+    const current = await tx.sessionQuote.findUnique({ where: { sessionId: session.id } });
+    if (current?.status === "USED") {
+      throw quoteError(409, "quote_already_used", "The session's quote has already been used; it can't be replaced.");
+    }
+    return tx.sessionQuote.upsert({
+      where: { sessionId: session.id },
+      create: { projectId: caller.project.id, sessionId: session.id, livemode: caller.livemode, ...data, createdAt: now },
+      update: { ...data, status: "SELECTED", sep24QuoteId: null, sep24Note: null, usedAt: null },
+    });
+  });
+}
+
+export async function getSessionQuote(caller: Caller, sessionId: string): Promise<SessionQuote> {
+  const session = await getSession(caller, sessionId);
+  const row = await db().sessionQuote.findUnique({ where: { sessionId: session.id } });
+  if (!row) throw notFound("Quote");
+  return row;
+}
+
+export function serializeSessionQuote(q: SessionQuote) {
+  return {
+    object: "session_quote" as const,
+    id: q.id,
+    session_id: q.sessionId,
+    status: q.status,
+    quote_id: q.quoteId,
+    provider: q.provider,
+    anchor_domain: q.anchorDomain,
+    type: q.type === "FIRM" ? ("firm" as const) : ("indicative" as const),
+    direction: q.direction,
+    sell_asset: q.sellAsset,
+    buy_asset: q.buyAsset,
+    sell_amount: canonicalAmount(q.sellAmount.toString()),
+    buy_amount: canonicalAmount(q.buyAmount.toString()),
+    price: q.price,
+    total_price: q.totalPrice,
+    fee: (q.fee ?? null) as QuoteFee | null,
+    expires_at: q.expiresAt?.toISOString() ?? null,
+    provider_quote_id: q.providerQuoteId,
+    sep24: { quote_id: q.sep24QuoteId, note: q.sep24Note },
+    used_at: q.usedAt?.toISOString() ?? null,
+    created_at: q.createdAt.toISOString(),
+    raw: q.raw ?? null,
+  };
 }

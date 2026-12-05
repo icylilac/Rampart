@@ -6,61 +6,116 @@
 
 <p align="center">
   <b>Reliable, non-custodial fiat on/off-ramps for Stellar.</b><br>
-  One API over Stripe, MoonPay and SEP-24 anchors, with every delivery verified on-chain.
+  One API over Stripe, MoonPay and SEP-24 anchors, with every delivery verified on Stellar and recorded in a public contract.
+</p>
+
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#the-receipts-contract">Receipts contract</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/reference.md">Reference</a>
 </p>
 
 ---
 
-## Why
+## The problem
 
-Ramps break in production the same ways every time: missing trustlines, wrong
-memos, lost webhooks, sessions stuck on "pending", and "completed" payments that
-never arrived. Rampart handles these so your project doesn't have to.
+Getting money into and out of a Stellar wallet should be simple, but ramps fail
+in production in the same ways again and again:
 
-## Features
+- the wallet isn't funded or has no trustline, so the payment bounces;
+- a webhook is lost and the session sits on "pending" forever;
+- a provider says "completed", but the funds never arrived;
+- every provider has its own API, statuses and edge cases.
 
-- **One API, several providers:** Stripe Crypto Onramp, MoonPay and SEP-24 anchors, with one status lifecycle.
-- **Quotes:** SEP-38 prices from anchors (and deterministic ones in test mode), in one shape, bound to the session they were selected for; the firm quote's id goes into the anchor's SEP-24 flow.
-- **Pre-flight checks:** catches unfunded accounts and missing trustlines before the user pays, and returns the fix as a transaction to sign.
-- **Never stuck:** a reconciler polls providers, so a missed webhook can't strand a session, and late webhooks can't move it backwards.
-- **Verified deliveries:** every "completed" is checked on Stellar: transaction, destination, asset, amount and memo.
-- **On-chain receipts:** verified deliveries are recorded in a Soroban contract that anyone can check.
-- **Non-custodial:** never holds keys or funds. Wallets sign; Rampart builds and checks.
-- **Test mode:** `rk_test_` keys run on a sandbox that simulates real failures.
-- **Dashboard:** sign in with email, Google, GitHub (Supabase Auth) or a Stellar wallet to create projects and manage API keys.
-- **SDK and self-hosting:** a TypeScript SDK for server and browser, and a Docker image.
+Each project ends up rebuilding the same fragile glue code.
+
+## What Rampart does
+
+Rampart sits between your app and the ramp providers. Your app makes one call;
+Rampart checks the wallet, runs the session with the right provider, follows it
+to the end, verifies the result on Stellar and writes a public receipt.
+
+| | |
+|---|---|
+| **One API** | Stripe Crypto Onramp, MoonPay and any SEP-24 anchor behind one session API and one status lifecycle. |
+| **Checks before paying** | Pre-flight catches unfunded accounts and missing trustlines and returns the fix as a transaction to sign. |
+| **Sponsored onboarding** | A project can pay a new wallet's account and trustline reserves, so users start with zero XLM. |
+| **Quotes** | SEP-38 prices from anchors in one shape, bound to the session so they can't be swapped, expired or altered. |
+| **Never stuck** | A reconciler polls providers, so a missed webhook can't strand a session. |
+| **Verified deliveries** | Every "completed" is checked on Stellar: transaction, destination, asset, amount and memo. |
+| **Public receipts** | Verified deliveries are recorded in a Soroban contract that anyone can check. |
+| **Non-custodial** | Rampart never holds keys or funds. Wallets sign; Rampart builds and checks. |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  App["Your app"] -- API key --> R["Rampart"]
+  App["Your app"] -- "API key" --> R["Rampart"]
+  R -- "pre-flight" --> W["User's wallet"]
   R --> P["Stripe · MoonPay · SEP-24 anchors"]
-  P -- webhooks --> R
-  R -- verify --> H["Stellar"]
-  R -- receipt --> C["Receipts contract"]
-  R -- signed webhooks --> App
+  P -- "webhooks + polling" --> R
+  R -- "verify delivery" --> H["Stellar"]
+  R -- "record receipt" --> C["ramp-receipts contract"]
+  R -- "signed webhooks" --> App
 ```
 
-1. Your backend creates a session. Rampart checks the wallet first.
-2. The user completes KYC and payment with the provider; the SDK handles each step.
-3. Rampart follows the session to the end, verifies the delivery on Stellar,
-   records a receipt and notifies your backend.
+1. **Create a session.** Your backend asks for an on- or off-ramp. Rampart checks
+   the wallet first and, if needed, returns what to fix or sponsor.
+2. **The user pays.** KYC and payment happen with the licensed provider; the SDK
+   walks the user through each step and, for anchors, can lock in a quote.
+3. **Rampart follows through.** It tracks the session until it ends, confirms the
+   funds really landed on Stellar, records a receipt on-chain and notifies your
+   backend.
+
+## The receipts contract
+
+Every delivery Rampart verifies is written to **`ramp-receipts`**, a Soroban
+smart contract on Stellar. It turns "the provider says it's done" into a public,
+permanent record that anyone can check without trusting Rampart.
+
+| | |
+|---|---|
+| **Network** | Stellar testnet |
+| **Contract** | [`CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT`](https://stellar.expert/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT) |
+| **Source** | [`contracts/ramp-receipts`](contracts/README.md) (Rust, Soroban SDK) |
+| **Holds funds?** | No. It only stores records and moves no money. |
+
+**What a receipt says:** which wallet received or sent funds, the direction
+(on/off-ramp), the provider, the asset, the amount Stellar actually saw, the
+delivery transaction and when it was recorded.
+
+**What the contract guarantees:**
+
+- only attesters approved by the admin can write receipts;
+- each receipt is written once and can't be edited;
+- one Stellar transaction can back only one receipt, so a payment can't be claimed twice;
+- a receipt can only move from `Delivered` to `Refunded`.
+
+**Check one yourself:** no key or account needed.
+
+```sh
+pnpm run receipt:check CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT <session-id>
+```
+
+This reads the receipt from the contract and confirms its transaction on Horizon.
+Sessions and webhooks also carry the receipt (`contract_id`, `receipt_id`,
+`tx_hash`), so your app can link straight to it.
 
 ## Quick start
 
 Requires Node.js 22.12+ and PostgreSQL 14+.
 
 ```sh
-pnpm run setup                                 # .env, dependencies, Prisma client
+pnpm run setup          # .env, dependencies, Prisma client
 pnpm run db:migrate
-pnpm run dev                                   # http://localhost:8080
-cd site && pnpm install && pnpm run dev         # dashboard at http://localhost:5173/signup
+pnpm run dev            # API at http://localhost:8080
 ```
 
-Create a project in the dashboard to get live and test API keys, or from the command line with `pnpm run project:create --name "My app"`.
-
-Or with Docker: `docker compose up -d --build`.
+Create a project to get live and test API keys, from the dashboard
+(`cd site && pnpm install && pnpm run dev`) or with
+`pnpm run project:create --name "My app"`. Or run everything with
+`docker compose up -d --build`.
 
 ```ts
 import { Rampart } from "@rampart/sdk";
@@ -74,31 +129,34 @@ const session = await ramp.sessions.create({
 });
 ```
 
+`rk_test_` keys run on a sandbox that simulates real failures, so you can build
+against Rampart without moving money.
+
 ## Providers
 
 | Provider | On-ramp | Off-ramp | Assets |
 |---|:-:|:-:|---|
 | Stripe Crypto Onramp | ✓ | | USDC, XLM |
 | MoonPay | ✓ | ✓ | USDC, XLM |
-| SEP-24 anchors | ✓ | ✓ | Per anchor |
+| SEP-24 anchors (with SEP-38 quotes) | ✓ | ✓ | Per anchor |
 
 ## Repository
 
 | Path | What |
 |---|---|
 | `src/` | API, session engine, reconciler, provider adapters, Stellar checks |
-| `packages/sdk/` | `@rampart/sdk` TypeScript SDK ([docs](packages/sdk/README.md)) |
-| `contracts/ramp-receipts/` | Soroban receipts contract ([docs](contracts/README.md)) |
-| `site/` | Website (React + Vite): `cd site && pnpm install && pnpm run dev` |
+| `packages/sdk/` | `@rampart/sdk` for server and browser ([docs](packages/sdk/README.md)) |
+| `contracts/ramp-receipts/` | The Soroban receipts contract ([docs](contracts/README.md)) |
+| `site/` | Website and dashboard (React + Vite) |
 | `docs/reference.md` | Full reference: API, flows, statuses, data model, security, config |
 
 ## Status
 
-- **Built:** pre-flight checks, the provider adapters, the session API, webhooks
-  in and out, the reconciler, test mode, the SDK, Docker, the receipts
-  contract (live on testnet), sponsored onboarding and SEP-38 quotes.
-- **Next:** quote comparison with Stripe and MoonPay, more providers and anchor
-  protocols (Transak, SEP-6, SEP-31), an operator dashboard, and mainnet receipts.
+- **Built:** pre-flight checks, Stripe, MoonPay and SEP-24 adapters, the session
+  API, webhooks in and out, the reconciler, test mode, the SDK, Docker, the
+  receipts contract (live on testnet), sponsored onboarding and SEP-38 quotes.
+- **Next:** quote comparison across Stripe and MoonPay, more providers and anchor
+  protocols (Transak, SEP-6, SEP-31), an operator dashboard and mainnet receipts.
 
 ## Compliance
 

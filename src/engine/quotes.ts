@@ -407,6 +407,40 @@ export async function selectQuote(caller: Caller, sessionId: string, quote: Sign
   });
 }
 
+/**
+ * The session's bound quote, checked again just before it is used: its
+ * digest must still match (nothing in the row was changed), a firm quote
+ * must not have expired, and it must still fit the session. Null when the
+ * session has no quote.
+ */
+export async function quoteForUse(session: RampSession, now = new Date()): Promise<SessionQuote | null> {
+  const row = await db().sessionQuote.findUnique({ where: { sessionId: session.id } });
+  if (!row) return null;
+  if (row.status === "USED") throw quoteError(409, "quote_already_used", "The session's quote has already been used.");
+  if (!safeEqual(row.digest, bindingDigest(boundOf(row)))) {
+    throw quoteError(409, "quote_altered", "The session's quote was changed after it was selected. Select a quote again.");
+  }
+  if (row.projectId !== session.projectId || row.livemode !== session.livemode) {
+    throw quoteError(403, "quote_wrong_project", "The quote bound to this session belongs to another project.");
+  }
+  if (row.type === "FIRM" && row.expiresAt && row.expiresAt <= now) {
+    throw quoteError(409, "quote_expired", `The session's firm quote expired at ${row.expiresAt.toISOString()}. Select a new one.`);
+  }
+  assertQuoteFitsSession(
+    {
+      provider: row.provider,
+      anchorDomain: row.anchorDomain,
+      direction: row.direction,
+      sellAsset: row.sellAsset,
+      buyAsset: row.buyAsset,
+      sellAmount: row.sellAmount.toString(),
+      buyAmount: row.buyAmount.toString(),
+    },
+    session,
+  );
+  return row;
+}
+
 export async function getSessionQuote(caller: Caller, sessionId: string): Promise<SessionQuote> {
   const session = await getSession(caller, sessionId);
   const row = await db().sessionQuote.findUnique({ where: { sessionId: session.id } });

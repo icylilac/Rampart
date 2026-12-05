@@ -11,7 +11,9 @@ import {
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
 import { badRequest, upstream } from "../lib/errors";
+import type { NormalizedQuote } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
+import { fromSep38Price, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -111,6 +113,31 @@ export class AnchorProvider implements RampProvider {
       signingKey: toml.SIGNING_KEY,
       quoteServer: toml.ANCHOR_QUOTE_SERVER ? toml.ANCHOR_QUOTE_SERVER.replace(/\/+$/, "") : null,
     };
+  }
+
+  /** The anchor's SEP-38 quote server, or an error saying it has none. */
+  quoteClient(anchor: AnchorInfo): Sep38Client {
+    if (!anchor.quoteServer) {
+      throw badRequest("anchor_quotes_not_supported", `${anchor.domain} does not publish a SEP-38 quote server (ANCHOR_QUOTE_SERVER).`);
+    }
+    return new Sep38Client(anchor.quoteServer, this.fetchImpl);
+  }
+
+  /**
+   * An indicative quote (SEP-38 GET /price) for a pair the anchor lists in
+   * its SEP-38 /info. Give exactly one of the amounts.
+   */
+  async indicativeQuote(
+    domain: string,
+    req: { sellAsset: string; buyAsset: string; sellAmount?: string; buyAmount?: string },
+  ): Promise<NormalizedQuote> {
+    const anchor = await this.discover(domain);
+    const client = this.quoteClient(anchor);
+    if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+      throw badRequest("anchor_pair_not_quoted", `${anchor.domain} does not quote ${req.sellAsset} → ${req.buyAsset}.`);
+    }
+    const priceReq = { sell_asset: req.sellAsset, buy_asset: req.buyAsset, sell_amount: req.sellAmount, buy_amount: req.buyAmount, context: "sep6" as const };
+    return fromSep38Price(await client.price(priceReq), priceReq, anchor.domain);
   }
 
   async create(input: CreateInput): Promise<CreateResult> {

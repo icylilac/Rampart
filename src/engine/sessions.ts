@@ -435,8 +435,6 @@ export async function advanceSandbox(session: RampSession): Promise<{ session: R
   if (sandbox.waitingForPayment(ctx)) {
     return { session, advanced: false, reason: "waiting_for_payment" };
   }
-  const meta = sandbox.advance(ctx);
-  if (!meta) return { session, advanced: false, reason: "scenario_finished" };
   // The first advance stands for the user starting the provider's flow: a
   // selected quote is checked again and used here, as at an anchor's sign-in.
   let quote: object | undefined;
@@ -447,6 +445,13 @@ export async function advanceSandbox(session: RampSession): Promise<{ session: R
       await quotes.quoteForUse(session);
       quote = quotes.sessionQuoteSummary(await quotes.markQuoteUsed(bound, undefined));
     }
+  }
+  const meta = sandbox.advance(ctx);
+  if (!meta) {
+    const s = quote
+      ? await db().rampSession.update({ where: { id: session.id }, data: { metadata: asJson({ ...((session.metadata ?? {}) as object), quote }) } })
+      : session;
+    return { session: s, advanced: false, reason: "scenario_finished" };
   }
   const moved = await db().rampSession.update({
     where: { id: session.id },

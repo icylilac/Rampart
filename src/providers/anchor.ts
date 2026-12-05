@@ -10,7 +10,7 @@ import {
   type MemoType,
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
-import { badRequest, upstream } from "../lib/errors";
+import { ApiError, badRequest, upstream } from "../lib/errors";
 import type { NormalizedQuote } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, quotesPair, Sep38Client } from "./sep38";
@@ -138,6 +138,36 @@ export class AnchorProvider implements RampProvider {
     }
     const priceReq = { sell_asset: req.sellAsset, buy_asset: req.buyAsset, sell_amount: req.sellAmount, buy_amount: req.buyAmount, context: "sep6" as const };
     return fromSep38Price(await client.price(priceReq), priceReq, anchor.domain);
+  }
+
+  /**
+   * Can this anchor take a SEP-38 quote_id in a SEP-24 deposit or withdraw
+   * of the asset? It must publish a quote server that lists the pair, and its
+   * SEP-24 /info must have the asset enabled for that direction. SEP-24's
+   * /info has no standard quote flag; an anchor that sets
+   * `quotes_supported: false` on the asset is taken at its word.
+   */
+  async sep24QuoteSupport(
+    anchor: AnchorInfo,
+    req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
+  ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
+    if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
+    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
+    const info = res?.ok ? ((await res.json().catch(() => null)) as Record<string, Record<string, Sep24AssetInfo>> | null) : null;
+    if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-24 /info.` };
+    const code = sep24Code(req.assetCode);
+    const entry = info[req.kind]?.[code];
+    if (!entry?.enabled) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info doesn't offer ${code} for ${req.kind}.` };
+    if (entry.quotes_supported === false) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info says ${code} ${req.kind}s don't take quotes.` };
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+        return { supported: false, reason: `${anchor.domain}'s quote server doesn't list ${req.sellAsset} → ${req.buyAsset}.` };
+      }
+    } catch (e) {
+      return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
+    }
+    return { supported: true, client };
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -343,6 +373,11 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+type Sep24AssetInfo = { enabled?: boolean; min_amount?: number; max_amount?: number; quotes_supported?: boolean };
+
+/** SEP-24 calls XLM "native". */
+const sep24Code = (code: string) => (code === "XLM" ? "native" : code);
 
 function toMemo(value?: string, type?: string): Memo | null {
   if (!value) return null;

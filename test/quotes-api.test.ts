@@ -341,3 +341,57 @@ describe("selecting a quote", () => {
     expect(body.error.code).toBe("quote_too_late");
   });
 });
+
+// ------------------------------------------------------------------ using
+
+describe("using the bound quote", () => {
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await makeProject();
+  });
+
+  const advance = (key: string, id: string) => app.inject({ method: "POST", url: `/v1/sandbox/sessions/${id}/advance`, headers: auth(key) });
+
+  it("uses a sandbox quote at the first advance", async () => {
+    const s = await sandboxSession(f);
+    const q = (await quotes(f.testKey, { session_id: s.id, type: "firm" })).body.data[0];
+    await select(f.testKey, s.id, q);
+    const res = await advance(f.testKey, s.id);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().session.quote).toMatchObject({ quote_id: q.id, type: "firm", status: "USED" });
+    const bound = await app.inject({ method: "GET", url: `/v1/sessions/${s.id}/quote`, headers: auth(f.testKey) });
+    expect(bound.json()).toMatchObject({ status: "USED" });
+    expect(bound.json().used_at).not.toBeNull();
+    // Used: it can't be swapped for another.
+    expect((await select(f.testKey, s.id, q)).body.error.code).toBe("quote_too_late");
+  });
+
+  it("refuses to use a firm quote that expired after it was selected", async () => {
+    const s = await sandboxSession(f);
+    const q = (await quotes(f.testKey, { session_id: s.id, type: "firm" })).body.data[0];
+    await select(f.testKey, s.id, q);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(q.expires_at!) + 1);
+    const res = await advance(f.testKey, s.id);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("quote_expired");
+  });
+
+  it("refuses to use a bound quote whose row was changed", async () => {
+    const s = await sandboxSession(f);
+    await select(f.testKey, s.id, (await quotes(f.testKey, { session_id: s.id })).body.data[0]);
+    await db().sessionQuote.update({ where: { sessionId: s.id }, data: { buyAmount: "1000" } });
+    const res = await advance(f.testKey, s.id);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("quote_altered");
+  });
+
+  it("refuses to use a bound quote moved to another session", async () => {
+    const a = await sandboxSession(f);
+    const b = await sandboxSession(f);
+    await select(f.testKey, a.id, (await quotes(f.testKey, { session_id: a.id })).body.data[0]);
+    await db().sessionQuote.update({ where: { sessionId: a.id }, data: { sessionId: b.id } });
+    const res = await advance(f.testKey, b.id);
+    expect(res.json().error.code).toBe("quote_altered");
+  });
+});

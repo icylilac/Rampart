@@ -1,0 +1,27 @@
+{
+  "transaction": {
+    "id": "606624dd-b3c6-4a91-a037-1fb59dc293b7",
+    "kind": "deposit",
+    "status": "incomplete",
+    "more_info_url": "https://anchor-ref-ui-testanchor.stellar.org/txn?transaction_id=606624dd-b3c6-4a91-a037-1fb59dc293b7&token=REDACTED",
+    "amount_in": "5",
+    "amount_in_asset": "iso4217:USD",
+    "amount_out": "3.9216",
+    "amount_out_asset": "stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+    "fee_details": {
+      "total": "1.00",
+      "asset": "iso4217:USD",
+      "details": [
+        {
+          "name": "Sell fee",
+          "description": "Fee related to selling the asset.",
+          "amount": "1.00"
+        }
+      ]
+    },
+    "quote_id": "9e4423ca-80c9-485d-b97e-54dec679cb28",
+    "started_at": "2026-12-05T03:16:53.147180Z",
+    "refunded": false,
+    "to": "GAPXTMCKHL2NDDDGN4VGUN4KSED2JHA2VNSVLA44BAHXWK5UWU5FJM3Q"
+  }
+}

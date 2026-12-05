@@ -1,0 +1,49 @@
+{
+  "assets": [
+    {
+      "asset": "stellar:SRT:GCDNJUBQSX7AJWLJACMJ7I4BC3Z47BQUTMHEICZLE6MU4KQBRYG5JY6B"
+    },
+    {
+      "asset": "stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"
+    },
+    {
+      "asset": "stellar:native"
+    },
+    {
+      "asset": "iso4217:USD",
+      "country_codes": [
+        "US"
+      ],
+      "sell_delivery_methods": [
+        {
+          "name": "WIRE",
+          "description": "Send USD directly to the Anchor's bank account."
+        }
+      ],
+      "buy_delivery_methods": [
+        {
+          "name": "WIRE",
+          "description": "Have USD sent directly to your bank account."
+        }
+      ]
+    },
+    {
+      "asset": "iso4217:CAD",
+      "country_codes": [
+        "CA"
+      ],
+      "sell_delivery_methods": [
+        {
+          "name": "WIRE",
+          "description": "Send CAD directly to the Anchor's bank account."
+        }
+      ],
+      "buy_delivery_methods": [
+        {
+          "name": "WIRE",
+          "description": "Have CAD sent directly to your bank account."
+        }
+      ]
+    }
+  ]
+}

@@ -15,7 +15,7 @@ import { hmacHex, safeEqual } from "../lib/crypto";
 import { db } from "../lib/db";
 import { ApiError, badRequest, notFound } from "../lib/errors";
 import { anchorProvider } from "../providers/registry";
-import type { NextAction } from "../providers/types";
+import type { NextAction, QuoteIntent, QuoteOutcome } from "../providers/types";
 import { sandboxQuote } from "../providers/sandbox-quotes";
 import { resolveAsset, type AssetRef } from "../stellar/network";
 import { getSession, type Caller } from "./sessions";
@@ -439,6 +439,85 @@ export async function quoteForUse(session: RampSession, now = new Date()): Promi
     session,
   );
   return row;
+}
+
+/** The bound quote as the provider needs it, with the check any firm quote it gives must pass. */
+export function quoteIntent(row: SessionQuote, session: RampSession): QuoteIntent {
+  const trade = sessionTrade(session);
+  return {
+    type: row.type === "FIRM" ? "firm" : "indicative",
+    sellAsset: row.sellAsset,
+    buyAsset: row.buyAsset,
+    // Ask for the same fixed side the session has, with the amount bound.
+    sellAmount: trade.sellAmount !== undefined ? canonicalAmount(row.sellAmount.toString())! : undefined,
+    buyAmount: trade.sellAmount === undefined ? canonicalAmount(row.buyAmount.toString())! : undefined,
+    quotedSellAmount: canonicalAmount(row.sellAmount.toString())!,
+    providerQuoteId: row.providerQuoteId,
+    accept(firm) {
+      if (firm.expires_at && Date.parse(firm.expires_at) <= Date.now()) {
+        throw quoteError(409, "quote_expired", "The firm quote had already expired.");
+      }
+      assertQuoteFitsSession(
+        {
+          provider: firm.provider,
+          anchorDomain: firm.anchor_domain,
+          direction: firm.direction,
+          sellAsset: firm.sell_asset,
+          buyAsset: firm.buy_asset,
+          sellAmount: firm.sell_amount,
+          buyAmount: firm.buy_amount,
+        },
+        session,
+      );
+      // The side the session fixed must not move between the quote selected and the firm one.
+      const moved = trade.sellAmount !== undefined ? !sameAmount(firm.sell_amount, row.sellAmount.toString()) : !sameAmount(firm.buy_amount, row.buyAmount.toString());
+      if (moved) throw quoteError(422, "quote_amount_mismatch", "The firm quote's amount differs from the quote selected.");
+    },
+  };
+}
+
+/**
+ * Records that the bound quote was used to start the provider's flow. A firm
+ * quote the provider gave replaces the indicative one, with a new digest;
+ * the quote as selected stays in `selected`.
+ */
+export async function markQuoteUsed(row: SessionQuote, outcome: QuoteOutcome | undefined, now = new Date()): Promise<SessionQuote> {
+  const firm = outcome?.firm ?? null;
+  const data: Prisma.SessionQuoteUpdateManyMutationInput = {
+    status: "USED",
+    usedAt: now,
+    sep24QuoteId: outcome?.quoteId ?? null,
+    sep24Note: outcome ? outcome.note : null,
+  };
+  if (firm) {
+    Object.assign(data, {
+      type: "FIRM",
+      sellAmount: firm.sell_amount,
+      buyAmount: firm.buy_amount,
+      price: firm.price,
+      totalPrice: firm.total_price,
+      fee: (firm.fee ?? undefined) as Prisma.InputJsonValue | undefined,
+      expiresAt: firm.expires_at ? new Date(firm.expires_at) : null,
+      providerQuoteId: firm.provider_quote_id,
+      raw: firm.raw as Prisma.InputJsonValue,
+      digest: bindingDigest({
+        ...boundOf(row),
+        type: "firm",
+        sellAmount: firm.sell_amount,
+        buyAmount: firm.buy_amount,
+        expiresAt: firm.expires_at,
+        providerQuoteId: firm.provider_quote_id,
+      }),
+    });
+  }
+  const claimed = await db().sessionQuote.updateMany({ where: { id: row.id, status: "SELECTED" }, data });
+  if (claimed.count === 0) throw quoteError(409, "quote_already_used", "The session's quote has already been used.");
+  return db().sessionQuote.findUniqueOrThrow({ where: { id: row.id } });
+}
+
+/** What session responses say about the quote: whether its id went to the provider, and if not, why. */
+export function sessionQuoteSummary(q: SessionQuote) {
+  return { id: q.id, quote_id: q.quoteId, type: q.type === "FIRM" ? "firm" : "indicative", status: q.status, sep24_quote_id: q.sep24QuoteId, note: q.sep24Note };
 }
 
 export async function getSessionQuote(caller: Caller, sessionId: string): Promise<SessionQuote> {

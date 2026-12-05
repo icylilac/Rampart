@@ -406,7 +406,14 @@ export async function submitAnchorAuth(session: RampSession, signedXdr: string):
   if (!p.completeAuth || session.nextAction === null || (session.nextAction as NextAction).type !== "sign_sep10_challenge") {
     throw badRequest("no_pending_challenge", "This session is not waiting for a signed SEP-10 challenge.");
   }
-  const update = await p.completeAuth(withSecrets(session), signedXdr);
+  // A bound quote is checked again (expiry, digest, fit) before the anchor sees it.
+  const quotes = await import("./quotes");
+  const bound = await quotes.quoteForUse(session);
+  const { quote: outcome, ...update } = await p.completeAuth(withSecrets(session), signedXdr, bound ? { quote: quotes.quoteIntent(bound, session) } : {});
+  if (bound) {
+    const used = await quotes.markQuoteUsed(bound, outcome);
+    update.metadata = { ...update.metadata, quote: quotes.sessionQuoteSummary(used) };
+  }
   return (await applyUpdate(session.id, update, "auth", "SEP-10 challenge signed")).session;
 }
 

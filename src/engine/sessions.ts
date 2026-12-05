@@ -437,9 +437,20 @@ export async function advanceSandbox(session: RampSession): Promise<{ session: R
   }
   const meta = sandbox.advance(ctx);
   if (!meta) return { session, advanced: false, reason: "scenario_finished" };
+  // The first advance stands for the user starting the provider's flow: a
+  // selected quote is checked again and used here, as at an anchor's sign-in.
+  let quote: object | undefined;
+  if (session.status === "AWAITING_USER") {
+    const quotes = await import("./quotes");
+    const bound = await db().sessionQuote.findUnique({ where: { sessionId: session.id } });
+    if (bound?.status === "SELECTED") {
+      await quotes.quoteForUse(session);
+      quote = quotes.sessionQuoteSummary(await quotes.markQuoteUsed(bound, undefined));
+    }
+  }
   const moved = await db().rampSession.update({
     where: { id: session.id },
-    data: { metadata: asJson({ ...((session.metadata ?? {}) as object), sandbox: meta }) },
+    data: { metadata: asJson({ ...((session.metadata ?? {}) as object), sandbox: meta, ...(quote ? { quote } : {}) }) },
   });
   const { processSandboxSession } = await import("./reconciler");
   return { session: await processSandboxSession(moved), advanced: true };

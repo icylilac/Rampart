@@ -30,6 +30,8 @@ export type AnchorInfo = {
   transferServer: string;
   webAuthEndpoint: string;
   signingKey: string;
+  /** SEP-38 quote server (ANCHOR_QUOTE_SERVER), when the anchor publishes one. */
+  quoteServer: string | null;
 };
 
 type Sep24Transaction = {
@@ -46,7 +48,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -106,6 +108,7 @@ export class AnchorProvider implements RampProvider {
       transferServer: toml.TRANSFER_SERVER_SEP0024.replace(/\/+$/, ""),
       webAuthEndpoint: toml.WEB_AUTH_ENDPOINT,
       signingKey: toml.SIGNING_KEY,
+      quoteServer: toml.ANCHOR_QUOTE_SERVER ? toml.ANCHOR_QUOTE_SERVER.replace(/\/+$/, "") : null,
     };
   }
 

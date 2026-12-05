@@ -28,6 +28,7 @@ import { HorizonClient } from "./stellar/horizon";
 import { resolveAsset, usdc } from "./stellar/network";
 import { preflight } from "./stellar/preflight";
 import { getSponsorship, prepareSponsorship, serializeSponsorship, submitSponsorship } from "./engine/sponsorship";
+import { listQuotes } from "./engine/quotes";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -105,6 +106,25 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   starting_after: z.string().uuid().optional(),
 });
+
+/** A decimal amount as SEP-38 writes it: a string, at most 7 decimal places. */
+const quoteAmount = z
+  .union([z.number().positive().transform((n) => String(n)), z.string().trim()])
+  .pipe(z.string().regex(/^\d+(\.\d{1,7})?$/, "Must be a positive decimal with at most 7 decimal places."));
+
+const quotesQuery = z
+  .object({
+    session_id: z.string().uuid().optional(),
+    direction: z.enum(["ON", "OFF"]).optional(),
+    asset: z.string().trim().optional(),
+    fiat_currency: z.string().trim().length(3).optional(),
+    fiat_amount: quoteAmount.optional(),
+    crypto_amount: quoteAmount.optional(),
+    provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+    anchor_domain: z.string().trim().optional(),
+    type: z.enum(["indicative", "firm"]).default("indicative"),
+  })
+  .strict();
 
 const signedXdrBody = z.object({ signed_xdr: z.string().min(1) }).strict();
 const idParams = z.object({ id: z.string().uuid() });
@@ -327,6 +347,24 @@ export function buildServer(): FastifyInstance {
       const { id } = idParams.parse(request.params);
       const { signed_xdr } = signedXdrBody.parse(request.body);
       return serializeSession(await submitTransaction(await getSession(caller, id), signed_xdr));
+    });
+
+    // Indicative (or, from the sandbox, firm) quotes for a trade or a session, signed for this project.
+    app.get("/v1/quotes", async (request) => {
+      const caller = await requireApiKey(request);
+      const q = quotesQuery.parse(request.query);
+      const { data, errors } = await listQuotes(caller, {
+        sessionId: q.session_id,
+        direction: q.direction,
+        asset: q.asset,
+        fiatCurrency: q.fiat_currency,
+        fiatAmount: q.fiat_amount,
+        cryptoAmount: q.crypto_amount,
+        provider: q.provider as Provider | undefined,
+        anchorDomain: q.anchor_domain,
+        type: q.type,
+      });
+      return { object: "list", data, errors };
     });
 
     app.get("/v1/sponsorships/:id", async (request) => {

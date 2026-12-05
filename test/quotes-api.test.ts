@@ -395,3 +395,121 @@ describe("using the bound quote", () => {
     expect(res.json().error.code).toBe("quote_altered");
   });
 });
+
+// ------------------------------------------------------------------ SEP-24
+
+describe("passing the quote to an anchor's SEP-24 flow", () => {
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await makeProject();
+  });
+
+  /** A live SEP-24 deposit with testanchor (faked), its quote selected, and the wallet signed in. */
+  async function depositWithQuote(over: Record<string, unknown> = {}) {
+    const wallet = Keypair.random();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/sessions",
+      headers: auth(f.liveKey),
+      payload: { direction: "ON", provider: "ANCHOR", anchor_domain: ANCHOR_DOMAIN, wallet_address: wallet.publicKey(), asset: "USDC", fiat_currency: "USD", fiat_amount: 10, skip_preflight: true, ...over },
+    });
+    expect(res.statusCode).toBe(201);
+    const session = res.json() as { id: string; next_action: { xdr: string; network_passphrase: string } };
+    const q = (await quotes(f.liveKey, { session_id: session.id })).body.data[0];
+    expect(q.type).toBe("indicative");
+    expect((await select(f.liveKey, session.id, q)).status).toBe(200);
+    return { wallet, session, q };
+  }
+
+  async function signIn(wallet: Keypair, session: { id: string; next_action: { xdr: string; network_passphrase: string } }) {
+    const tx = TransactionBuilder.fromXDR(session.next_action.xdr, session.next_action.network_passphrase) as Transaction;
+    tx.sign(wallet);
+    return app.inject({ method: "POST", url: `/v1/sessions/${session.id}/anchor/auth`, headers: auth(f.liveKey), payload: { signed_xdr: tx.toXDR() } });
+  }
+
+  it("gets a firm quote at sign-in and passes its quote_id to the interactive deposit", async () => {
+    const { wallet, session, q } = await depositWithQuote();
+    const before = anchor.state.interactiveRequests.length;
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(200);
+
+    const firmRequest = anchor.state.quoteRequests.at(-1)!;
+    expect(firmRequest).toEqual({ sell_asset: "iso4217:USD", buy_asset: USDC, sell_amount: "10", context: "sep24" });
+    const sent = anchor.state.interactiveRequests[before];
+    expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
+    expect(sent).toMatchObject({ asset_code: "USDC", amount: "10", source_asset: "iso4217:USD" });
+
+    expect(res.json().quote).toMatchObject({ quote_id: q.id, type: "firm", status: "USED", sep24_quote_id: sent.quote_id, note: null });
+    const bound = (await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/quote`, headers: auth(f.liveKey) })).json();
+    expect(bound).toMatchObject({ type: "firm", status: "USED", provider_quote_id: sent.quote_id, sell_amount: "10", buy_amount: "8.8235", sep24: { quote_id: sent.quote_id, note: null } });
+    expect(bound.expires_at).not.toBeNull();
+  });
+
+  it("passes no quote_id, and says why, when the anchor's SEP-24 asset doesn't take quotes", async () => {
+    const { wallet, session } = await depositWithQuote();
+    const info = anchor.state.sep24Info;
+    anchor.state.sep24Info = { ...info, deposit: { USDC: { enabled: true, quotes_supported: false } } };
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote).toMatchObject({ sep24_quote_id: null, type: "indicative", status: "USED" });
+      expect(res.json().quote.note).toMatch(/don't take quotes/);
+    } finally {
+      anchor.state.sep24Info = info;
+    }
+  });
+
+  it("passes no quote_id when the anchor's firm quote doesn't match the selection", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.quote = (body) => ({ status: 201, body: { ...JSON.parse(JSON.stringify(body)), id: "moved", expires_at: new Date(Date.now() + 600_000).toISOString(), price: "1.02", sell_amount: "12", buy_amount: "10" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/refused.*fiat_amount is 10; the quote has 12/);
+    } finally {
+      anchor.state.quote = null;
+    }
+  });
+
+  it("passes no quote_id when the anchor won't give a firm quote", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.quote = () => ({ status: 400, body: { error: "KYC required" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/KYC required/);
+    } finally {
+      anchor.state.quote = null;
+    }
+  });
+
+  it("starts the deposit as before when no quote was selected", async () => {
+    const wallet = Keypair.random();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/sessions",
+      headers: auth(f.liveKey),
+      payload: { direction: "ON", provider: "ANCHOR", anchor_domain: ANCHOR_DOMAIN, wallet_address: wallet.publicKey(), crypto_amount: 5, skip_preflight: true },
+    });
+    const before = anchor.state.interactiveRequests.length;
+    const authed = await signIn(wallet, res.json());
+    expect(authed.json().quote).toBeNull();
+    expect(anchor.state.interactiveRequests[before]).toMatchObject({ amount: "5" });
+    expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+  });
+
+  it("refuses to sign in with a quote altered since it was selected, before contacting the anchor", async () => {
+    const { wallet, session } = await depositWithQuote();
+    await db().sessionQuote.update({ where: { sessionId: session.id }, data: { sellAsset: "iso4217:CAD" } });
+    const quotesBefore = anchor.state.quoteRequests.length;
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("quote_altered");
+    expect(anchor.state.quoteRequests.length).toBe(quotesBefore);
+  });
+});

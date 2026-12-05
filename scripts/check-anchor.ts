@@ -1,17 +1,22 @@
 /**
  * Does an anchor support what the ramp needs?
  *
- *   pnpm run anchor:check <home-domain>
+ *   pnpm run anchor:check <home-domain> [amount]
  *
  * Reads the anchor's stellar.toml (SEP-1), confirms SEP-10 and SEP-24
- * endpoints, and lists the deposit/withdraw assets from SEP-24 /info.
+ * endpoints, and lists the deposit/withdraw assets from SEP-24 /info. If the
+ * anchor publishes a SEP-38 quote server, lists the assets it quotes and an
+ * indicative price for depositing `amount` (default 10) of fiat for USDC.
  */
+import { stellarAssetId } from "../src/domain/quote";
 import { AnchorProvider } from "../src/providers/anchor";
+import { fromSep38Price, Sep38Client } from "../src/providers/sep38";
+import { usdc } from "../src/stellar/network";
 
 async function main() {
   const domain = process.argv[2];
   if (!domain) {
-    console.error("Usage: pnpm run anchor:check <home-domain>");
+    console.error("Usage: pnpm run anchor:check <home-domain> [amount]");
     process.exit(2);
   }
   // The allowlist guards the running service; this CLI checks whatever it is given.
@@ -31,6 +36,29 @@ async function main() {
     const list = assets.map(([code, a]) => `${code}${a.min_amount !== undefined ? ` (${a.min_amount}–${a.max_amount ?? "∞"})` : ""}`);
     console.log(`${kind.padEnd(16)} ${list.join(", ") || "none"}`);
   }
+
+  // SEP-38: the assets it quotes, and an indicative price for a USD → USDC deposit.
+  if (!anchor.quoteServer) {
+    console.log("SEP-38 quotes:   none (no ANCHOR_QUOTE_SERVER in stellar.toml)");
+    return;
+  }
+  console.log(`SEP-38 server:   ${anchor.quoteServer}`);
+  const quotes = new Sep38Client(anchor.quoteServer);
+  const quoteInfo = await quotes.info();
+  for (const a of quoteInfo.assets) {
+    const methods = [...(a.sell_delivery_methods ?? []), ...(a.buy_delivery_methods ?? [])].map((m) => m.name);
+    const extra = [a.country_codes?.length ? `countries ${a.country_codes.join("/")}` : "", methods.length ? `via ${[...new Set(methods)].join("/")}` : ""].filter(Boolean);
+    console.log(`  quotes         ${a.asset}${extra.length ? ` (${extra.join(", ")})` : ""}`);
+  }
+  const fiat = quoteInfo.assets.find((a) => a.asset === "iso4217:USD")?.asset ?? quoteInfo.assets.find((a) => a.asset.startsWith("iso4217:"))?.asset;
+  const usdcId = stellarAssetId(usdc());
+  const stellar = quoteInfo.assets.find((a) => a.asset === usdcId)?.asset ?? quoteInfo.assets.find((a) => a.asset.startsWith("stellar:"))?.asset;
+  if (!fiat || !stellar) return;
+  const amount = process.argv[3] ?? "10";
+  const req = { sell_asset: fiat, buy_asset: stellar, sell_amount: amount, context: "sep6" as const };
+  const q = fromSep38Price(await quotes.price(req), req, anchor.domain);
+  console.log(`Indicative:      ${q.sell_amount} ${fiat} → ${q.buy_amount} ${stellar}`);
+  console.log(`                 price ${q.price}, total price ${q.total_price ?? "n/a"}, fee ${q.fee ? `${q.fee.total} ${q.fee.asset}` : "n/a"}`);
 }
 
 main().catch((e) => {

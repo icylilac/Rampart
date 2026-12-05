@@ -1,0 +1,113 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
+
+/**
+ * A stand-in for testanchor.stellar.org, for tests that run the anchor flow
+ * without the network: stellar.toml, SEP-10, SEP-24 and SEP-38, answering
+ * with the responses recorded in test/fixtures/testanchor. Install it with
+ * vi.stubGlobal("fetch", anchor.fetch). Each test can change what it says.
+ */
+
+const fixtures = join(__dirname, "fixtures", "testanchor");
+const fixture = (name: string): unknown => JSON.parse(readFileSync(join(fixtures, name), "utf8"));
+
+export const ANCHOR_DOMAIN = "testanchor.stellar.org";
+
+type Json = Record<string, unknown>;
+
+export function fakeAnchor() {
+  const signer = Keypair.random();
+  const state = {
+    /** Publish ANCHOR_QUOTE_SERVER in stellar.toml. */
+    quoteServer: true,
+    sep24Info: fixture("sep24-info.json") as Json,
+    sep38Info: fixture("sep38-info.json") as Json,
+    /** GET /price answers; by default the recorded deposit price, scaled to the amount asked. */
+    price: null as ((query: URLSearchParams) => { status: number; body: unknown }) | null,
+    /** POST /quote answers; by default a firm quote for exactly what was asked. */
+    quote: null as ((body: Json) => { status: number; body: unknown }) | null,
+    /** Every POST /quote body and interactive request body, in order. */
+    quoteRequests: [] as Json[],
+    interactiveRequests: [] as Json[],
+    quotesIssued: 0,
+  };
+
+  const toml = () =>
+    [
+      `SIGNING_KEY = "${signer.publicKey()}"`,
+      `NETWORK_PASSPHRASE = "${Networks.TESTNET}"`,
+      `WEB_AUTH_ENDPOINT = "https://${ANCHOR_DOMAIN}/auth"`,
+      `TRANSFER_SERVER_SEP0024 = "https://${ANCHOR_DOMAIN}/sep24"`,
+      ...(state.quoteServer ? [`ANCHOR_QUOTE_SERVER = "https://${ANCHOR_DOMAIN}/sep38"`] : []),
+    ].join("\n");
+
+  /** A firm quote for what was asked, priced like the recorded one: USD 1 fee, 1.02 per unit. */
+  function firm(body: Json) {
+    state.quotesIssued++;
+    const sell = Number(body.sell_amount ?? 0);
+    const buy = body.buy_amount !== undefined ? Number(body.buy_amount) : (sell - 1) / 1.02;
+    return {
+      id: `00000000-0000-4000-8000-${String(state.quotesIssued).padStart(12, "0")}`,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      price: "1.02",
+      total_price: (sell / buy).toFixed(10),
+      sell_asset: body.sell_asset,
+      sell_amount: body.sell_amount ?? (buy * 1.02 + 1).toFixed(2),
+      buy_asset: body.buy_asset,
+      buy_amount: body.buy_amount ?? buy.toFixed(4),
+      fee: { total: "1.00", asset: body.sell_asset, details: [{ name: "Sell fee", amount: "1.00" }] },
+    };
+  }
+
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+  const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+    if (url.hostname !== ANCHOR_DOMAIN) return json(404, { error: `no fake for ${url.hostname}` });
+    const body = init?.body ? (JSON.parse(String(init.body)) as Json) : {};
+    switch (`${init?.method ?? "GET"} ${url.pathname}`) {
+      case "GET /.well-known/stellar.toml":
+        return new Response(toml(), { status: 200 });
+      case "GET /auth": {
+        const account = url.searchParams.get("account")!;
+        return json(200, {
+          transaction: WebAuth.buildChallengeTx(signer, account, ANCHOR_DOMAIN, 300, Networks.TESTNET, ANCHOR_DOMAIN),
+          network_passphrase: Networks.TESTNET,
+        });
+      }
+      case "POST /auth":
+        return json(200, { token: "fake-sep10-jwt" });
+      case "GET /sep24/info":
+        return json(200, state.sep24Info);
+      case "GET /sep38/info":
+        return json(200, state.sep38Info);
+      case "GET /sep38/price": {
+        if (state.price) {
+          const r = state.price(url.searchParams);
+          return json(r.status, r.body);
+        }
+        const sell = url.searchParams.get("sell_amount");
+        const quoted = firm(Object.fromEntries(url.searchParams));
+        state.quotesIssued--;
+        return json(200, { price: quoted.price, total_price: quoted.total_price, sell_amount: sell ?? quoted.sell_amount, buy_amount: quoted.buy_amount, fee: quoted.fee });
+      }
+      case "POST /sep38/quote": {
+        if (init?.headers && !(init.headers as Record<string, string>).Authorization) return json(403, { error: "authentication required" });
+        state.quoteRequests.push(body);
+        if (state.quote) {
+          const r = state.quote(body);
+          return json(r.status, r.body);
+        }
+        return json(201, firm(body));
+      }
+      case "POST /sep24/transactions/deposit/interactive":
+      case "POST /sep24/transactions/withdraw/interactive":
+        state.interactiveRequests.push(body);
+        return json(200, { type: "interactive_customer_info_needed", url: `https://${ANCHOR_DOMAIN}/interactive?n=${state.interactiveRequests.length}`, id: "tx-1" });
+    }
+    return json(404, { error: `no fake for ${url.pathname}` });
+  };
+
+  return { state, signer, fetch: fetchImpl };
+}

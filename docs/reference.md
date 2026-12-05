@@ -246,6 +246,118 @@ wallet's signature is `400 missing_signature`; an expired one
 sponsor key signs, against the project's own records rather than Rampart's
 response.
 
+### Quotes (SEP-38)
+
+Before a ramp starts, a project can show the user what they'll pay and get,
+then hold the session to that quote. Live keys get quotes from allow-listed
+anchors that publish `ANCHOR_QUOTE_SERVER` in their stellar.toml
+(testanchor.stellar.org does, next to `TRANSFER_SERVER_SEP0024`); test keys
+get the sandbox's.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as Project server
+  participant R as Rampart
+  participant A as Anchor (SEP-10 / 24 / 38)
+  participant W as Wallet
+
+  P->>R: POST /v1/sessions {provider: ANCHOR, direction: ON, fiat_amount: 10, fiat_currency: USD}
+  P->>R: GET /v1/quotes?session_id=...
+  R->>A: SEP-38 GET /info, GET /price (indicative)
+  R-->>P: quotes, each signed for the project and the session
+  P->>R: POST /v1/sessions/:id/quote {quote}
+  R->>R: signature, expiry, project, session, provider, assets, amounts
+  R-->>P: session_quote SELECTED
+  W->>R: signed SEP-10 challenge (POST /v1/sessions/:id/anchor/auth)
+  R->>R: bound quote checked again (digest, expiry, fit)
+  R->>A: SEP-10 token, then SEP-38 POST /quote (firm, context sep24)
+  R->>A: SEP-24 POST /transactions/deposit/interactive {quote_id, amount, source_asset}
+  R-->>P: session.quote {sep24_quote_id} and session_quote USED, now firm
+```
+
+**The quote.** Every provider's answer is normalized to one shape. SEP-38's
+price formulas hold (`sell_amount = total_price × buy_amount`; `price`
+excludes the fee); fields a provider doesn't supply are `null`.
+
+| Field | |
+|---|---|
+| `id` | Rampart's id (`rq_...`), derived from the signature |
+| `provider`, `anchor_domain` | `ANCHOR` (and the anchor) or `SANDBOX` |
+| `type` | `indicative` (a price to show) or `firm` (held until `expires_at`) |
+| `direction` | `ON` (fiat sold for a Stellar asset) or `OFF` |
+| `sell_asset`, `buy_asset` | SEP-38 identifiers: `iso4217:USD`, `stellar:USDC:G...`, `stellar:native` |
+| `sell_amount`, `buy_amount` | Decimal strings |
+| `price`, `total_price` | Sell units per buy unit, without and with fees, as the provider wrote them |
+| `fee` | `{total, asset, details: [{name, description, amount}]}` |
+| `expires_at`, `provider_quote_id` | Firm quotes only: the provider's expiry and its SEP-38 quote id |
+| `project_id`, `livemode`, `session_id`, `issued_at`, `selectable_until` | Who it was given to, and until when it can be selected (five minutes for an indicative quote, `expires_at` for a firm one) |
+| `signature` | HMAC-SHA256 over every field but `raw` |
+| `raw` | The provider's response as received |
+
+`GET /v1/quotes` takes either `session_id` (the trade comes from the session)
+or `direction`, `asset`, `fiat_currency` (default `USD`) and one of
+`fiat_amount` or `crypto_amount`; plus `type` and, for live keys,
+`anchor_domain`. An on-ramp sells fiat, an off-ramp sells the Stellar asset;
+the amount given is fixed and the other is quoted. Anchors that can't quote
+are listed under `errors` (`anchor_quotes_not_supported`,
+`anchor_pair_not_quoted`, `anchor_quote_failed`, ...) beside the others'
+quotes. SEP-38's `GET /price` only defines the `sep6` and `sep31` contexts
+(testanchor.stellar.org refuses `sep24` there), so indicative prices are
+asked with `sep6`; firm quotes use `sep24`.
+
+**Firm quotes.** An anchor gives a firm quote (SEP-38 `POST /quote`) only to
+an authenticated account, and the account here is the user's wallet, whose
+SEP-10 token Rampart only has once the wallet signs in. So live firm quotes
+aren't listed (`400 firm_quote_needs_wallet`): the project selects an
+indicative quote, and at sign-in Rampart asks the anchor for a firm one with
+the same assets and the same fixed amount, checks it against the session,
+and passes its id into the SEP-24 interactive request (`quote_id`, with
+`amount` set to the quote's `sell_amount` and `source_asset` or
+`destination_asset` set as SEP-24 requires). The session quote then becomes
+`firm`, with the anchor's id and expiry; what was selected is kept.
+
+The quote_id is only passed when the anchor can take it: it publishes a
+quote server that lists the pair, and its SEP-24 `/info` has the asset
+enabled for the direction (an asset marked `quotes_supported: false` is
+taken at its word; SEP-24 defines no such flag). When it isn't passed, the
+SEP-24 flow starts without it, and the session says why in
+`quote.note` (e.g. the anchor gave no firm quote, or the firm quote moved the
+fixed amount). The anchor's transaction then carries the `quote_id`, as
+testanchor.stellar.org's does.
+
+**The sandbox's quotes** are deterministic, so tests and demos replay
+exactly: USDC = USD 1, XLM = USD 0.25, EUR = USD 1.10; the fee is 1% of the
+amount sold plus the equivalent of USD 0.50, taken in the asset sold. A firm
+sandbox quote's id and expiry come from its inputs and the 5-minute window
+it was asked in (it expires 15 minutes after the window starts), never from
+randomness. Sandbox quotes are used at the session's first
+`POST /v1/sandbox/sessions/:id/advance`, the test-mode stand-in for the user
+starting the provider's flow.
+
+**Binding.** `POST /v1/sessions/:id/quote` with the quote exactly as it was
+listed binds it to the project, the session, the provider (and anchor), the
+assets and the amounts, stored with an HMAC digest over those fields. It is
+refused when:
+
+| Refusal | When |
+|---|---|
+| `400 quote_altered` | Any signed field, the id or the signature changed |
+| `403 quote_wrong_project` | Another project's quote |
+| `422 quote_wrong_mode` | A test-mode quote on a live key, or the reverse |
+| `422 quote_wrong_session` | Asked for another session (`session_id`) |
+| `409 quote_already_bound` | Already bound to another session |
+| `409 quote_expired` | Past `selectable_until`, or a firm quote past `expires_at` |
+| `422 quote_provider_mismatch` | From another provider or anchor than the session's |
+| `422 quote_asset_mismatch` | Another direction, Stellar asset or fiat currency |
+| `422 quote_amount_mismatch` | `fiat_amount` or `crypto_amount` differs from the session's (exactly; details name the field) |
+| `409 quote_too_late` | The session's flow has started (for anchors: the wallet has signed in) |
+
+Selecting again replaces the quote until it is used. When it is used (anchor
+sign-in, or the sandbox's first advance) it is checked again before the
+anchor is contacted: a changed row is `409 quote_altered`, an expired firm
+quote `409 quote_expired`, and the session must still fit it.
+
 ### MoonPay (buy or sell)
 
 The service returns a **signed** widget URL with `externalTransactionId` set to
@@ -304,9 +416,12 @@ signatures, so the API key never leaves the project's server.
 | `GET` | `/v1/sessions/:id` | Status, `next_action`, tx hash, on-chain verification | ✅ |
 | `GET` | `/v1/sessions` | List/filter a project's sessions (`status`, `provider`, `wallet_address`, `external_reference`; cursor `starting_after`) | ✅ |
 | `GET` | `/v1/sessions/:id/events` | Status history and the provider events received | ✅ |
-| `POST` | `/v1/sessions/:id/anchor/auth` | Submit the wallet-signed SEP-10 challenge | ✅ |
+| `POST` | `/v1/sessions/:id/anchor/auth` | Submit the wallet-signed SEP-10 challenge; passes the bound [quote](#quotes-sep-38)'s `quote_id` to SEP-24 when the anchor takes it | ✅ |
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
+| `GET` | `/v1/quotes` | Normalized, signed [quotes](#quotes-sep-38) for a trade or a session: SEP-38 anchors (live) or the sandbox (test) | ✅ |
+| `POST` | `/v1/sessions/:id/quote` | Select a quote for the session: checked, then bound to it | ✅ |
+| `GET` | `/v1/sessions/:id/quote` | The session's bound quote, and the `quote_id` its anchor got | ✅ |
 | `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
 | `POST` | `/v1/sponsorships/:id/submit` | Submit the onboarding signed by the wallet and the sponsor; checked again first | ✅ |
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
@@ -422,6 +537,7 @@ as `sandbox.simulating`.
 [`@rampart/sdk`](../packages/sdk/README.md) (in `packages/sdk`, no runtime dependencies):
 
 - **Server** (`@rampart/sdk`): typed client for every endpoint above, retries for safe requests, `listAll()` pagination, `Rampart.webhooks.constructEvent()`, and sandbox helpers.
+- **Quotes** (`@rampart/sdk`): `ramp.quotes.list()`, `ramp.sessions.selectQuote()` and `ramp.sessions.quote()`, plus `quoteProblems()` (would Rampart refuse it for this session?), `pickQuote()` and `selectBestQuote()`.
 - **Browser** (`@rampart/sdk/browser`): `RampRunner` follows a session with its client secret and performs each `next_action`: opens the provider page, mounts Stripe's onramp widget, or has the wallet sign (`stellarWalletsKitSigner` adapts Stellar Wallets Kit: Varial (formerly Freighter), xBull, Albedo and others).
 
 ```ts
@@ -499,6 +615,7 @@ erDiagram
   PROJECT ||--o{ WEBHOOK_DELIVERY : receives
   RAMP_SESSION ||--o{ SESSION_TRANSITION : "audited by"
   RAMP_SESSION ||--o{ PROVIDER_EVENT : "updated by"
+  RAMP_SESSION ||--o| SESSION_QUOTE : "held to"
 
   PROJECT {
     uuid id PK
@@ -541,6 +658,19 @@ erDiagram
   PROVIDER_EVENT {
     string event_id "unique per provider"
     json payload
+  }
+  SESSION_QUOTE {
+    string quote_id "rq_, one session per quote"
+    enum type "INDICATIVE | FIRM"
+    enum status "SELECTED | USED"
+    string sell_asset "SEP-38 id"
+    string buy_asset "SEP-38 id"
+    decimal sell_amount
+    decimal buy_amount
+    datetime expires_at "firm only"
+    string provider_quote_id "SEP-38 quote id"
+    string digest "HMAC over the bound fields"
+    string sep24_quote_id "what the anchor got"
   }
   WEBHOOK_DELIVERY {
     string event_type
@@ -648,10 +778,11 @@ Postgres database, both on free plans:
 | `pnpm run project:create --name ... [--webhook-url ...]` | Create a project with live and test keys and a webhook secret |
 | `pnpm run typecheck` / `pnpm test` | TypeScript check / tests (integration tests use `TEST_DATABASE_URL`, or start an embedded Postgres if unset) |
 | `RAMPART_TESTNET=1 pnpm test test/testnet-sponsorship.test.ts` | Sponsored onboarding and a SEP-24 deposit on the real testnet, with Friendbot and testanchor.stellar.org, plus the refusals there |
+| `RAMPART_TESTNET=1 pnpm test test/testnet-quotes.test.ts` | Quotes from testanchor.stellar.org: an indicative price, a firm quote at sign-in, and its `quote_id` on the anchor's SEP-24 deposit, plus the refusals |
 | `pnpm run sdk:build` / `pnpm run sdk:test` | Build / test the SDK |
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |
-| `pnpm run anchor:check <domain>` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits |
+| `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes and an indicative price |
 | `pnpm run receipt:check <C…> <session-id> [TESTNET\|PUBLIC]` | Read a session's on-chain receipt and confirm its delivery transaction (no key needed) |
 | `cd contracts && cargo test` | Contract tests (`stellar contract build` for the WASM) |
 
@@ -669,6 +800,14 @@ SEP-10 auth:     https://testanchor.stellar.org/auth
 SEP-24 server:   https://testanchor.stellar.org/sep24
 deposit          SRT (1–10), native (1–10), USDC (1–10)
 withdraw         SRT (1–10), native (1–10), USDC (1–10)
+SEP-38 server:   https://testanchor.stellar.org/sep38
+  quotes         stellar:SRT:GCDNJUBQSX7AJWLJACMJ7I4BC3Z47BQUTMHEICZLE6MU4KQBRYG5JY6B
+  quotes         stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
+  quotes         stellar:native
+  quotes         iso4217:USD (countries US, via WIRE)
+  quotes         iso4217:CAD (countries CA, via WIRE)
+Indicative:      10 iso4217:USD → 8.8235 stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
+                 price 1.0200034, total price 1.1333371111, fee 1 iso4217:USD
 ```
 
 ## Configuration
@@ -716,12 +855,14 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     ├── cli/project-create.ts   # create a project and its keys
     ├── config.ts               # validated environment
     ├── domain/status.ts        # unified lifecycle + provider status mappings
+    ├── domain/quote.ts         # the normalized quote, SEP-38 asset ids, exact decimals
     ├── engine/
     │   ├── sessions.ts         # create, apply updates (state machine), verify, actions
     │   ├── inbound.ts          # provider webhook ingestion + deduplication
     │   ├── outbound.ts         # signed webhooks to projects, retries
     │   ├── reconciler.ts       # polling, expiry, verification retries, sandbox
     │   ├── receipts.ts         # record / refund on-chain receipts
+    │   ├── quotes.ts           # list, sign, select and bind quotes; check them before use
     │   └── serialize.ts        # public JSON shapes
     ├── http/                   # API key / client secret auth, sandbox checkout page
     ├── providers/
@@ -729,7 +870,9 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     │   ├── stripe.ts           # Stripe Crypto Onramp (+ webhook verification)
     │   ├── moonpay.ts          # MoonPay buy/sell (URL signing + webhook verification)
     │   ├── anchor.ts           # SEP-1/10/24 (challenge validation, withdraw payment checks)
+    │   ├── sep38.ts            # SEP-38 client (info, price, prices, quote) and parsers
     │   ├── sandbox.ts          # simulated provider for test mode
+    │   ├── sandbox-quotes.ts   # deterministic sandbox quotes
     │   └── registry.ts
     ├── stellar/
     │   ├── network.ts          # network, Horizon, USDC issuers
@@ -769,7 +912,8 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [ ] Sponsored reserves and fee bumps for unfunded wallets
 
 **Phase 3: production**
-- [ ] Quote comparison across providers (Stripe quotes, MoonPay quotes, SEP-38)
+- [x] SEP-38 quotes from anchors and the sandbox, bound to sessions, with `quote_id` passed to SEP-24
+- [ ] Quote comparison with Stripe and MoonPay quotes
 - [ ] Transak adapter
 - [ ] SEP-6 (non-interactive) and SEP-31 (cross-border) anchors
 - [ ] Dashboard for project operators (sessions, failures, delivery logs)

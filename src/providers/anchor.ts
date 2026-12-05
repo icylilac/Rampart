@@ -77,7 +77,8 @@ export class AnchorProvider implements RampProvider {
   readonly id = "ANCHOR" as const;
 
   constructor(
-    private readonly fetchImpl: FetchLike = fetch,
+    // Looked up on each call, so tests can stand in for the anchor with a stubbed global fetch.
+    private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
     private readonly horizon = new HorizonClient(),
   ) {}
 

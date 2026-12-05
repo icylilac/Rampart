@@ -1,0 +1,136 @@
+import { z } from "zod";
+import { isDecimal, parseAssetId } from "../domain/quote";
+import { upstream } from "../lib/errors";
+import type { FetchLike } from "../stellar/horizon";
+
+/**
+ * A SEP-38 (Anchor RFQ) client: the anchor's quote server, found as
+ * ANCHOR_QUOTE_SERVER in its stellar.toml.
+ *
+ *   GET /info      the assets it quotes, with delivery methods
+ *   GET /price     an indicative price for one pair
+ *   GET /prices    indicative prices for everything one asset buys
+ *
+ * Responses are checked before anything is read from them: a quote server
+ * that sends something else gets an upstream error, not a half-filled quote.
+ */
+
+const decimal = z.string().refine(isDecimal, "not a decimal string");
+const assetId = z.string().refine((v) => parseAssetId(v) !== null, "not a SEP-38 asset identifier");
+
+const deliveryMethod = z.object({ name: z.string(), description: z.string().optional() });
+
+const infoSchema = z.object({
+  assets: z.array(
+    z.object({
+      asset: z.string(),
+      country_codes: z.array(z.string()).optional(),
+      sell_delivery_methods: z.array(deliveryMethod).optional(),
+      buy_delivery_methods: z.array(deliveryMethod).optional(),
+    }),
+  ),
+});
+export type Sep38Info = z.infer<typeof infoSchema>;
+
+const feeSchema = z.object({
+  total: decimal,
+  asset: assetId,
+  details: z.array(z.object({ name: z.string(), description: z.string().optional(), amount: decimal })).optional(),
+});
+export type Sep38Fee = z.infer<typeof feeSchema>;
+
+const priceSchema = z.object({
+  total_price: decimal.optional(),
+  price: decimal,
+  sell_amount: decimal,
+  buy_amount: decimal,
+  fee: feeSchema.optional(),
+});
+export type Sep38Price = z.infer<typeof priceSchema>;
+
+const pricesSchema = z.object({
+  buy_assets: z.array(z.object({ asset: assetId, price: decimal, decimals: z.number().int().nonnegative() })),
+});
+export type Sep38Prices = z.infer<typeof pricesSchema>;
+
+function parse<T>(schema: z.ZodType<T>, body: unknown, what: string): T {
+  const r = schema.safeParse(body);
+  if (!r.success) {
+    const issues = r.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`);
+    throw upstream("anchor_quote_invalid", `The anchor's SEP-38 ${what} response is not valid.`, issues);
+  }
+  return r.data;
+}
+
+export const parseSep38Info = (body: unknown) => parse(infoSchema, body, "/info");
+export const parseSep38Price = (body: unknown) => parse(priceSchema, body, "/price");
+export const parseSep38Prices = (body: unknown) => parse(pricesSchema, body, "/prices");
+
+/** Whether the quote server lists both assets of a pair. */
+export function quotesPair(info: Sep38Info, sellAsset: string, buyAsset: string): boolean {
+  const listed = new Set(info.assets.map((a) => a.asset));
+  return listed.has(sellAsset) && listed.has(buyAsset);
+}
+
+export type PriceRequest = {
+  sell_asset: string;
+  buy_asset: string;
+  /** Exactly one of sell_amount and buy_amount. */
+  sell_amount?: string;
+  buy_amount?: string;
+  sell_delivery_method?: string;
+  buy_delivery_method?: string;
+  country_code?: string;
+  /**
+   * GET /price only defines sep6 and sep31 (testanchor.stellar.org refuses
+   * sep24 there), so indicative prices for a SEP-24 flow are asked with sep6.
+   */
+  context: "sep6" | "sep31";
+};
+
+export class Sep38Client {
+  constructor(
+    private readonly server: string,
+    private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
+  ) {}
+
+  private async get(path: string, query: Record<string, string | undefined> = {}, token?: string): Promise<{ status: number; body: unknown }> {
+    const url = new URL(`${this.server}${path}`);
+    for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, v);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url.toString(), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    } catch {
+      throw upstream("anchor_quote_unavailable", `Could not reach the anchor's quote server (${this.server}).`);
+    }
+    return { status: res.status, body: await res.json().catch(() => null) };
+  }
+
+  async info(): Promise<Sep38Info> {
+    const { status, body } = await this.get("/info");
+    if (status !== 200) throw upstream("anchor_quote_failed", `SEP-38 /info returned HTTP ${status}.`, body);
+    return parseSep38Info(body);
+  }
+
+  /** An indicative price. Optional SEP-10 token, which some anchors use to personalise it. */
+  async price(req: PriceRequest, token?: string): Promise<Sep38Price> {
+    if ((req.sell_amount === undefined) === (req.buy_amount === undefined)) {
+      throw new Error("Give exactly one of sell_amount and buy_amount.");
+    }
+    const { status, body } = await this.get("/price", req, token);
+    if (status !== 200) throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 /price returned HTTP ${status}.`, body);
+    return parseSep38Price(body);
+  }
+
+  /** Indicative prices for every asset `sell_asset` can buy. */
+  async prices(req: { sell_asset: string; sell_amount: string; sell_delivery_method?: string; country_code?: string; context: "sep6" | "sep31" }): Promise<Sep38Prices> {
+    const { status, body } = await this.get("/prices", req);
+    if (status !== 200) throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 /prices returned HTTP ${status}.`, body);
+    return parseSep38Prices(body);
+  }
+}
+
+export function errorOf(body: unknown): string | undefined {
+  const e = (body as { error?: unknown } | null)?.error;
+  return typeof e === "string" ? `The anchor's quote server said: ${e}` : undefined;
+}

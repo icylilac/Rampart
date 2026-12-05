@@ -38,6 +38,7 @@ model Project {
   deliveries           WebhookDelivery[]
   sponsorships         Sponsorship[]
   sponsorshipRequests  SponsorshipRequest[]
+  sessionQuotes        SessionQuote[]
 
   @@index([ownerId])
   @@map("projects")
@@ -169,6 +170,7 @@ model RampSession {
   transitions       SessionTransition[]
   sponsorships      Sponsorship[]
   events            ProviderEvent[]
+  quote             SessionQuote?
 
   @@unique([projectId, livemode, externalReference])
   @@index([provider, providerRef])
@@ -281,6 +283,68 @@ model Sponsorship {
   @@index([projectId, createdAt])
   @@index([sessionId])
   @@map("sponsorships")
+}
+
+enum QuoteType {
+  /// A price to show, not a promise (SEP-38 GET /price).
+  INDICATIVE
+  /// Held by the provider until expires_at (SEP-38 POST /quote).
+  FIRM
+}
+
+enum SessionQuoteStatus {
+  /// Selected for the session; the provider's flow hasn't started with it yet.
+  SELECTED
+  /// The provider's flow started with it (for anchors, at SEP-10 sign-in).
+  USED
+}
+
+/// The quote a project selected for a session, bound to the project, the
+/// session, the provider, the assets and the amounts. `digest` is an HMAC
+/// over those, checked again before the quote is used.
+model SessionQuote {
+  id              String             @id @default(uuid())
+  projectId       String             @map("project_id")
+  project         Project            @relation(fields: [projectId], references: [id])
+  sessionId       String             @unique @map("session_id")
+  session         RampSession        @relation(fields: [sessionId], references: [id])
+  livemode        Boolean
+  /// Rampart's id for the quote selected (rq_...): one session per quote.
+  quoteId         String             @map("quote_id")
+  provider        Provider
+  anchorDomain    String?            @map("anchor_domain")
+  direction       Direction
+  type            QuoteType
+  status          SessionQuoteStatus @default(SELECTED)
+  /// SEP-38 asset identifiers (stellar:CODE:ISSUER, iso4217:USD).
+  sellAsset       String             @map("sell_asset")
+  buyAsset        String             @map("buy_asset")
+  sellAmount      Decimal            @map("sell_amount") @db.Decimal(24, 7)
+  buyAmount       Decimal            @map("buy_amount") @db.Decimal(24, 7)
+  /// As the provider wrote them; prices may carry more than 7 decimals.
+  price           String?
+  totalPrice      String?            @map("total_price")
+  fee             Json?
+  /// Firm quotes: when the provider stops honouring the price.
+  expiresAt       DateTime?          @map("expires_at")
+  /// Firm quotes: the provider's id (the SEP-38 quote id).
+  providerQuoteId String?            @map("provider_quote_id")
+  /// The quote as it was selected, signature included.
+  selected        Json
+  /// The provider's response for the current quote.
+  raw             Json?
+  /// HMAC-SHA256 over the bound fields.
+  digest          String
+  /// The quote_id sent to the anchor's SEP-24 flow; null when none was.
+  sep24QuoteId    String?            @map("sep24_quote_id")
+  /// Why no quote_id was sent to the anchor, when it wasn't.
+  sep24Note       String?            @map("sep24_note")
+  usedAt          DateTime?          @map("used_at")
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  @@unique([projectId, quoteId])
+  @@map("session_quotes")
 }
 
 /// Every request for a sponsorship, granted or not, for the per-IP limit.

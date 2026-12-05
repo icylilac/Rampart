@@ -62,6 +62,22 @@ function parse<T>(schema: z.ZodType<T>, body: unknown, what: string): T {
   return r.data;
 }
 
+const quoteSchema = z.object({
+  id: z.string().min(1),
+  expires_at: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "not a date"),
+  total_price: decimal.optional(),
+  price: decimal,
+  sell_asset: assetId,
+  sell_amount: decimal,
+  sell_delivery_method: z.string().optional(),
+  buy_asset: assetId,
+  buy_amount: decimal,
+  buy_delivery_method: z.string().optional(),
+  fee: feeSchema.optional(),
+});
+export type Sep38Quote = z.infer<typeof quoteSchema>;
+
+export const parseSep38Quote = (body: unknown) => parse(quoteSchema, body, "quote");
 export const parseSep38Info = (body: unknown) => parse(infoSchema, body, "/info");
 export const parseSep38Price = (body: unknown) => parse(priceSchema, body, "/price");
 export const parseSep38Prices = (body: unknown) => parse(pricesSchema, body, "/prices");
@@ -127,6 +143,39 @@ export class Sep38Client {
     const { status, body } = await this.get("/prices", req);
     if (status !== 200) throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 /prices returned HTTP ${status}.`, body);
     return parseSep38Prices(body);
+  }
+
+  /**
+   * A firm quote (POST /quote): the anchor holds the price until
+   * `expires_at`. Needs the user's SEP-10 token, since the quote belongs to
+   * their account.
+   */
+  async createQuote(req: Omit<PriceRequest, "context"> & { context: "sep6" | "sep24" | "sep31"; expire_after?: string }, token: string): Promise<Sep38Quote> {
+    if ((req.sell_amount === undefined) === (req.buy_amount === undefined)) {
+      throw new Error("Give exactly one of sell_amount and buy_amount.");
+    }
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.server}/quote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(req),
+      });
+    } catch {
+      throw upstream("anchor_quote_unavailable", `Could not reach the anchor's quote server (${this.server}).`);
+    }
+    const body = await res.json().catch(() => null);
+    if (res.status !== 200 && res.status !== 201) {
+      throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 POST /quote returned HTTP ${res.status}.`, body);
+    }
+    return parseSep38Quote(body);
+  }
+
+  /** A firm quote given earlier, by id (GET /quote/:id). Anchors keep them past expiry. */
+  async getQuote(id: string, token: string): Promise<Sep38Quote> {
+    const { status, body } = await this.get(`/quote/${encodeURIComponent(id)}`, {}, token);
+    if (status !== 200) throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 GET /quote returned HTTP ${status}.`, body);
+    return parseSep38Quote(body);
   }
 }
 

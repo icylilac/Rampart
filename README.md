@@ -20,6 +20,7 @@ never arrived. Rampart handles these so your project doesn't have to.
 ## Features
 
 - **One API, several providers:** Stripe Crypto Onramp, MoonPay and SEP-24 anchors, with one status lifecycle.
+- **Quotes:** SEP-38 prices from anchors (and deterministic ones in test mode), in one shape, bound to the session they were selected for; the firm quote's id goes into the anchor's SEP-24 flow.
 - **Pre-flight checks:** catches unfunded accounts and missing trustlines before the user pays, and returns the fix as a transaction to sign.
 - **Never stuck:** a reconciler polls providers, so a missed webhook can't strand a session, and late webhooks can't move it backwards.
 - **Verified deliveries:** every "completed" is checked on Stellar: transaction, destination, asset, amount and memo.
@@ -94,9 +95,9 @@ const session = await ramp.sessions.create({
 ## Status
 
 - **Built:** pre-flight checks, the provider adapters, the session API, webhooks
-  in and out, the reconciler, test mode, the SDK, Docker, and the receipts
-  contract (live on testnet).
-- **Next:** quote comparison across providers, more providers and anchor
+  in and out, the reconciler, test mode, the SDK, Docker, the receipts
+  contract (live on testnet), sponsored onboarding and SEP-38 quotes.
+- **Next:** quote comparison with Stripe and MoonPay, more providers and anchor
   protocols (Transak, SEP-6, SEP-31), an operator dashboard, and mainnet receipts.
 
 ## Compliance

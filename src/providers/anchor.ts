@@ -13,7 +13,7 @@ import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
 import type { NormalizedQuote } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
-import { fromSep38Price, quotesPair, Sep38Client } from "./sep38";
+import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -21,6 +21,8 @@ import type {
   CreateInput,
   CreateResult,
   NextAction,
+  QuoteIntent,
+  QuoteOutcome,
   RampProvider,
   SessionContext,
   StatusUpdate,
@@ -207,8 +209,38 @@ export class AnchorProvider implements RampProvider {
     }
   }
 
-  /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow. */
-  async completeAuth(session: SessionContext, signedXdr: string): Promise<StatusUpdate> {
+  /**
+   * The firm quote to start the SEP-24 flow with, now that the wallet has a
+   * SEP-10 token: the bound quote if it is already firm, otherwise a new
+   * POST /quote for the bound pair and amount, checked by `intent.accept`.
+   * Never throws: when there is no quote to pass, the outcome says why and
+   * the flow starts without one.
+   */
+  private async firmQuoteFor(anchor: AnchorInfo, kind: "deposit" | "withdraw", assetCode: string, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
+    if (!support.supported) return none(support.reason);
+    if (intent.type === "firm" && intent.providerQuoteId) return { quoteId: intent.providerQuoteId, note: null, firm: null };
+    let firm: NormalizedQuote;
+    try {
+      const q = await support.client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep24" },
+        token,
+      );
+      firm = fromSep38Quote(q, anchor.domain);
+    } catch (e) {
+      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
+    return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow, with the bound quote's id when the anchor takes it. */
+  async completeAuth(session: SessionContext, signedXdr: string, opts: { quote?: QuoteIntent } = {}): Promise<StatusUpdate & { quote?: QuoteOutcome }> {
     const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; challengeHash?: string };
     if (!meta.anchor || !meta.challengeHash) throw badRequest("no_pending_challenge", "This session has no pending SEP-10 challenge.");
     const passphrase = networkPassphrase();
@@ -237,6 +269,18 @@ export class AnchorProvider implements RampProvider {
     if (session.cryptoAmount) body.amount = session.cryptoAmount.toString();
     if (session.direction === "ON") body.claimable_balance_supported = "true";
 
+    let quote: QuoteOutcome | undefined;
+    if (opts.quote) {
+      quote = await this.firmQuoteFor(meta.anchor, kind, session.assetCode, auth.token, opts.quote);
+      if (quote.quoteId) {
+        // SEP-24: with quote_id, `amount` must be the quote's sell_amount, and the off-chain side must match it.
+        body.quote_id = quote.quoteId;
+        body.amount = quote.firm?.sell_amount ?? opts.quote.quotedSellAmount;
+        if (kind === "deposit") body.source_asset = opts.quote.sellAsset;
+        else body.destination_asset = opts.quote.buyAsset;
+      }
+    }
+
     const res = await this.fetchImpl(`${meta.anchor.transferServer}/transactions/${kind}/interactive`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
@@ -253,6 +297,7 @@ export class AnchorProvider implements RampProvider {
       providerRef: started.id,
       secrets: { sep10Token: auth.token },
       nextAction: { type: "open_url", url: started.url },
+      quote,
     };
   }
 

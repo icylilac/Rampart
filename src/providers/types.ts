@@ -1,4 +1,5 @@
 import type { Direction, Provider, RampSession, SessionStatus } from "@prisma/client";
+import type { NormalizedQuote, QuoteType } from "../domain/quote";
 import type { AssetRef } from "../stellar/network";
 import type { OnchainCheck } from "../stellar/verify";
 
@@ -73,6 +74,25 @@ export type Capabilities = {
 
 export type SessionContext = RampSession & { secrets: Record<string, string> };
 
+/** The quote bound to a session, as the provider needs it to start its flow with it. */
+export type QuoteIntent = {
+  type: QuoteType;
+  sellAsset: string;
+  buyAsset: string;
+  /** The fixed side: exactly one is set. */
+  sellAmount?: string;
+  buyAmount?: string;
+  /** The bound quote's sell amount, which SEP-24's `amount` must equal. */
+  quotedSellAmount: string;
+  /** Set when the bound quote is already firm with this provider. */
+  providerQuoteId: string | null;
+  /** Checks a firm quote the provider gave before its id is used; throws an ApiError to refuse it. */
+  accept(firm: NormalizedQuote): void;
+};
+
+/** What happened to the bound quote: the id passed to the provider, or why none was. */
+export type QuoteOutcome = { quoteId: string | null; note: string | null; firm: NormalizedQuote | null };
+
 export interface RampProvider {
   readonly id: Provider;
   capabilities(): Capabilities;
@@ -81,8 +101,12 @@ export interface RampProvider {
   poll(session: SessionContext): Promise<StatusUpdate | null>;
   /** Verify and parse an inbound webhook. Throws on a bad signature. */
   parseWebhook?(rawBody: string, headers: Record<string, string | string[] | undefined>): ParsedWebhook | null;
-  /** Exchange a wallet-signed SEP-10 challenge for provider access (anchors). */
-  completeAuth?(session: SessionContext, signedXdr: string): Promise<StatusUpdate>;
+  /**
+   * Exchange a wallet-signed SEP-10 challenge for provider access (anchors).
+   * With `quote`, the session's bound quote goes into the flow if the
+   * provider can take it.
+   */
+  completeAuth?(session: SessionContext, signedXdr: string, opts?: { quote?: QuoteIntent }): Promise<StatusUpdate & { quote?: QuoteOutcome }>;
   /** Check and submit a wallet-signed payment the provider asked for (off-ramp). */
   submitPayment?(session: SessionContext, signedXdr: string): Promise<StatusUpdate>;
   /**

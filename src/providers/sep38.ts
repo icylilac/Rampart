@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isDecimal, parseAssetId } from "../domain/quote";
+import { canonicalAmount, directionOf, isDecimal, parseAssetId, type NormalizedQuote, type QuoteFee } from "../domain/quote";
 import { upstream } from "../lib/errors";
 import type { FetchLike } from "../stellar/horizon";
 
@@ -177,6 +177,66 @@ export class Sep38Client {
     if (status !== 200) throw upstream("anchor_quote_failed", errorOf(body) ?? `SEP-38 GET /quote returned HTTP ${status}.`, body);
     return parseSep38Quote(body);
   }
+}
+
+// ------------------------------------------------------------------ normalizing
+
+/** Amounts in their canonical form; prices as the anchor wrote them (they may carry more than 7 decimals). */
+const amount = (v: string) => canonicalAmount(v) ?? v;
+
+function fee(f: Sep38Fee | undefined): QuoteFee | null {
+  if (!f) return null;
+  return {
+    total: amount(f.total),
+    asset: f.asset,
+    details: f.details?.map((d) => ({ name: d.name, description: d.description ?? null, amount: amount(d.amount) })) ?? null,
+  };
+}
+
+function directionFor(sellAsset: string, buyAsset: string) {
+  const direction = directionOf(sellAsset, buyAsset);
+  if (!direction) throw upstream("anchor_quote_invalid", `A quote must trade fiat for a Stellar asset or back (${sellAsset} → ${buyAsset}).`);
+  return direction;
+}
+
+/** An indicative SEP-38 price as a normalized quote. GET /price doesn't echo the assets, so they come from the request. */
+export function fromSep38Price(p: Sep38Price, req: Pick<PriceRequest, "sell_asset" | "buy_asset">, anchorDomain: string): NormalizedQuote {
+  return {
+    provider: "ANCHOR",
+    anchor_domain: anchorDomain,
+    type: "indicative",
+    direction: directionFor(req.sell_asset, req.buy_asset),
+    sell_asset: req.sell_asset,
+    buy_asset: req.buy_asset,
+    sell_amount: amount(p.sell_amount),
+    buy_amount: amount(p.buy_amount),
+    price: p.price,
+    total_price: p.total_price ?? null,
+    fee: fee(p.fee),
+    expires_at: null,
+    provider_quote_id: null,
+    raw: p,
+  };
+}
+
+/** A firm SEP-38 quote as a normalized quote. */
+export function fromSep38Quote(q: Sep38Quote, anchorDomain: string): NormalizedQuote {
+  return {
+    provider: "ANCHOR",
+    anchor_domain: anchorDomain,
+    type: "firm",
+    direction: directionFor(q.sell_asset, q.buy_asset),
+    sell_asset: q.sell_asset,
+    buy_asset: q.buy_asset,
+    sell_amount: amount(q.sell_amount),
+    buy_amount: amount(q.buy_amount),
+    price: q.price,
+    total_price: q.total_price ?? null,
+    fee: fee(q.fee),
+    expires_at: new Date(q.expires_at).toISOString(),
+    provider_quote_id: q.id,
+    raw: q,
+  };
 }
 
 export function errorOf(body: unknown): string | undefined {

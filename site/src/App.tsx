@@ -5,6 +5,7 @@ import { CodeTabs } from "./components/CodeTabs";
 import { DashboardPage } from "./components/Dashboard";
 import { Icon } from "./components/Icon";
 import { RampVisual } from "./components/RampVisual";
+import { ReceiptsPage } from "./components/Receipts";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, FAILURES, GITHUB, PROVIDERS } from "./content";
 import { getToken } from "./lib/api";
@@ -36,9 +37,10 @@ const TITLES: Record<string, string> = {
   "/auth/callback": "Signing in · Rampart",
   "/forgot": "Reset password · Rampart",
   "/auth/reset": "New password · Rampart",
+  "/receipts": "Receipts explorer · Rampart",
 };
 
-/** Routes: the landing page, sign-in, sign-up and the dashboard. */
+/** Routes: the landing page, sign-in, sign-up, the dashboard and the receipts explorer. */
 export function App() {
   const { path, search } = useLocation();
   const signedIn = Boolean(getToken());
@@ -66,6 +68,7 @@ export function App() {
   if (path === "/auth/reset") return <ResetPasswordPage />;
   if (path === "/dashboard") return <DashboardPage />;
   if (path === "/account") return <AccountPage />;
+  if (path === "/receipts") return <ReceiptsPage />;
   return <Home signedIn={signedIn} />;
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { assetLabel, detectQuery, formatAmount, shorten, type ReceiptQuery } from "@receipts/receipt-codec";
-import type { FoundReceipt, LookupResult } from "@receipts/receipt-reader";
+import type { FoundReceipt, HorizonCheck as HorizonResult, LookupResult } from "@receipts/receipt-reader";
 import { GITHUB } from "../content";
 import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptsPath } from "../lib/receipts";
 import { Link, navigate, useLocation } from "../lib/router";
@@ -231,6 +231,9 @@ function ReceiptCard({ found }: { found: FoundReceipt }) {
         <Row label="Delivery tx">
           <Id value={r.txHash} href={expert("tx", r.txHash)} />
         </Row>
+        <Row label="On Horizon">
+          <HorizonCheck txHash={r.txHash} />
+        </Row>
         <Row label="Recorded">
           {utc(r.recordedAt)}
           {found.recordTxHash && (
@@ -266,6 +269,32 @@ function ReceiptCard({ found }: { found: FoundReceipt }) {
         </Row>
       </dl>
     </article>
+  );
+}
+
+/** Confirms the delivery transaction on Horizon, independently of the contract. */
+function HorizonCheck({ txHash }: { txHash: string }) {
+  const [check, setCheck] = useState<HorizonResult | { error: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    setCheck(null);
+    newReader()
+      .horizonTx(txHash)
+      .then((c) => live && setCheck(c))
+      .catch((e: unknown) => live && setCheck({ error: e instanceof Error ? e.message : String(e) }));
+    return () => {
+      live = false;
+    };
+  }, [txHash]);
+
+  if (!check) return <span className="muted">Checking the delivery transaction…</span>;
+  if ("error" in check) return <span className="rx-check warn">Couldn't check: {check.error}</span>;
+  if (!check.found) return <span className="rx-check bad">✗ Horizon doesn't know this transaction</span>;
+  if (!check.successful) return <span className="rx-check bad">✗ The transaction failed on Stellar</span>;
+  return (
+    <span className="rx-check ok">
+      <Icon name="check" /> Verified: succeeded in ledger {check.ledger.toLocaleString("en-US")} at {utc(check.createdAt)}
+    </span>
   );
 }
 

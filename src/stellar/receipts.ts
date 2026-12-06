@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  Account,
   Address,
   BASE_FEE,
   Contract,
@@ -8,12 +7,12 @@ import {
   TransactionBuilder,
   nativeToScVal,
   rpc,
-  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { config } from "../config";
 import { type AssetRef, networkPassphrase, toSdkAsset } from "./network";
-import { type OnchainReceipt, type RawReceipt, parseReceipt, toStroops } from "./receipt-codec";
+import { type OnchainReceipt, receiptIdHex, receiptNetwork, toStroops } from "./receipt-codec";
+import { ReceiptReader } from "./receipt-reader";
 
 export { type OnchainReceipt, fromStroops, parseReceipt, toStroops } from "./receipt-codec";
 
@@ -103,25 +102,15 @@ export function sorobanRpcUrl(): string {
   return cfg.SOROBAN_RPC_URL ?? (cfg.STELLAR_NETWORK === "PUBLIC" ? "https://mainnet.sorobanrpc.com" : "https://soroban-testnet.stellar.org");
 }
 
-/** Reads simulate from this all-zero account, as the Stellar SDK does, so they need no key. */
-const NULL_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
-
 /** Reads a receipt from the contract. Needs no key: anyone can check a delivery. */
 export async function readReceipt(
   contractId: string,
   sessionId: string,
   net: { rpcUrl?: string; passphrase?: string } = {},
 ): Promise<OnchainReceipt | null> {
-  const server = new rpc.Server(net.rpcUrl ?? sorobanRpcUrl());
-  const passphrase = net.passphrase ?? networkPassphrase();
-  const tx = new TransactionBuilder(new Account(NULL_ACCOUNT, "0"), { fee: BASE_FEE, networkPassphrase: passphrase })
-    .addOperation(new Contract(contractId).call("get", xdr.ScVal.scvBytes(receiptId(sessionId))))
-    .setTimeout(60)
-    .build();
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) throw new Error(`simulate get: ${sim.error}`);
-  const value = sim.result ? scValToNative(sim.result.retval) : null;
-  return value ? parseReceipt(value as RawReceipt) : null;
+  const network = receiptNetwork(config().STELLAR_NETWORK, { rpcUrl: net.rpcUrl ?? sorobanRpcUrl() });
+  const reader = new ReceiptReader({ network: { ...network, passphrase: net.passphrase ?? networkPassphrase() }, contractId });
+  return reader.get(receiptIdHex(sessionId));
 }
 
 /** The real client, over Soroban RPC. */

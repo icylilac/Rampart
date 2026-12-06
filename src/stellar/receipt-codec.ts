@@ -1,4 +1,4 @@
-import { Asset, Networks, hash } from "@stellar/stellar-sdk";
+import { Asset, Networks, StrKey, hash } from "@stellar/stellar-sdk";
 
 /**
  * Encoding and decoding for the ramp-receipts contract (contracts/ramp-receipts)
@@ -162,6 +162,46 @@ export function formatAmount(amount: string): string {
   if (!m) return amount;
   const whole = m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return `${m[1]}${whole}.${(m[3] ?? "").padEnd(2, "0")}`;
+}
+
+// ------------------------------------------------------------------ what was searched for
+
+export type ReceiptQuery =
+  | { kind: "session"; sessionId: string; receiptId: string }
+  /** 64 hex characters: a delivery transaction hash or a receipt id; only the contract can tell which. */
+  | { kind: "hash"; hash: string }
+  | { kind: "wallet"; wallet: string }
+  | { kind: "empty" }
+  | { kind: "invalid"; reason: string };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Works out what a search is from its format: a session id (Rampart's are
+ * UUIDs), a transaction hash or receipt id (64 hex characters, with or without
+ * 0x) or a wallet (a Stellar account, G...).
+ */
+export function detectQuery(input: string): ReceiptQuery {
+  const q = input.trim();
+  if (!q) return { kind: "empty" };
+  if (UUID.test(q)) {
+    const sessionId = q.toLowerCase();
+    return { kind: "session", sessionId, receiptId: receiptIdHex(sessionId) };
+  }
+  const hex = q.replace(/^0x/i, "");
+  if (/^[0-9a-f]{64}$/i.test(hex)) return { kind: "hash", hash: hex.toLowerCase() };
+  if (/^G[A-Z2-7]{55}$/i.test(q)) {
+    const wallet = q.toUpperCase();
+    return StrKey.isValidEd25519PublicKey(wallet)
+      ? { kind: "wallet", wallet }
+      : { kind: "invalid", reason: "That looks like a Stellar account, but its checksum is wrong. Check for a mistyped character." };
+  }
+  if (/^[CMS][A-Z2-7]{55,68}$/i.test(q)) {
+    const what = q[0].toUpperCase() === "S" ? "a secret key. Never paste it anywhere" : "not a G... account";
+    return { kind: "invalid", reason: `That is ${what}. Search by a wallet (G...), a session id, a transaction hash or a receipt id.` };
+  }
+  if (/^[0-9a-f]+$/i.test(hex)) return { kind: "invalid", reason: `Transaction hashes and receipt ids are 64 hex characters; this has ${hex.length}.` };
+  return { kind: "invalid", reason: "Search by a wallet (G...), a session id, a transaction hash or a receipt id." };
 }
 
 /** GDMKEHJK...SPYG: the first and last characters of a long id. */

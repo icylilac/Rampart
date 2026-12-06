@@ -320,6 +320,8 @@ a.dash-who:hover { color: var(--ink); text-decoration: underline; text-underline
 .ramp-what .mono-label { text-transform: none; }
 .ramp-fail { color: #B42318; font-size: 13px; }
 .ramp-wallet { font-size: 12px; color: var(--muted); }
+.ramp-receipt { display: inline-flex; align-items: center; gap: 6px; justify-self: start; font-size: 13px; color: var(--teal-deep); text-decoration: underline; text-underline-offset: 3px; }
+.ramp-receipt .icon { width: 14px; height: 14px; }
 .ramp-when { font-size: 13px; white-space: nowrap; }
 .ramp-status { justify-self: start; padding: 4px 8px; font: 500 10.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .ramp-status.completed { color: var(--teal-deep); border-color: var(--teal); }

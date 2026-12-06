@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { GITHUB } from "../content";
 import { api, ApiError, setToken, type ApiKey, type Project, type RampSession, type User } from "../lib/api";
+import { receiptsPath } from "../lib/network";
 import { Link, navigate } from "../lib/router";
 import { shortAddress } from "../lib/wallet";
 import { Icon } from "./Icon";
@@ -516,6 +517,11 @@ function Ramps({ project }: { project: Project }) {
                       {s.onchain_verified ? " · verified on Stellar" : ""}
                     </span>
                     {s.failure_reason && <span className="ramp-fail">{s.failure_reason}</span>}
+                    {s.receipt && (
+                      <Link className="ramp-receipt" to={receiptsPath(s.id)} title="Read this ramp's receipt from the contract">
+                        {s.receipt.status === "REFUNDED" ? "Receipt (refunded)" : "On-chain receipt"} <Icon name="arrow" />
+                      </Link>
+                    )}
                   </span>
                   <code className="ramp-wallet" title={s.wallet_address}>
                     {shortAddress(s.wallet_address)}

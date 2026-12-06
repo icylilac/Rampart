@@ -75,6 +75,8 @@ export type RampSession = {
   external_reference: string | null;
   onchain_verified: boolean;
   failure_reason: string | null;
+  /** Set once the delivery is recorded in the receipts contract. */
+  receipt: { contract_id: string; receipt_id: string; status: "DELIVERED" | "REFUNDED"; tx_hash: string | null } | null;
   sandbox?: { scenario: string };
   created_at: string;
 };

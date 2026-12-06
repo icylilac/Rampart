@@ -1,4 +1,4 @@
-import { Asset, Networks, StrKey, hash } from "@stellar/stellar-sdk";
+import { Asset, Networks, StrKey, hash, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 /**
  * Encoding and decoding for the ramp-receipts contract (contracts/ramp-receipts)
@@ -81,6 +81,62 @@ export function parseReceipt(raw: RawReceipt): OnchainReceipt {
     recordedAt: new Date(Number(raw.recorded_at) * 1000),
     attester: raw.attester,
   };
+}
+
+// ------------------------------------------------------------------ XDR in and out
+
+/** A `BytesN<32>` argument (receipt id or transaction hash) from its hex. */
+export function bytes32Arg(hex: string): xdr.ScVal {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error(`Not 32 bytes of hex: ${hex}`);
+  return nativeToScVal(fromHex(hex), { type: "bytes" });
+}
+
+const fromScVal = (b64: string): unknown => scValToNative(xdr.ScVal.fromXDR(b64, "base64"));
+
+/** `get`'s return value (an `Option<Receipt>`, base64 XDR) as a receipt, or null for None. */
+export function decodeReceiptResult(retvalXdr: string): OnchainReceipt | null {
+  const value = fromScVal(retvalXdr);
+  return value ? parseReceipt(value as RawReceipt) : null;
+}
+
+/** `receipt_for_tx`'s return value (an `Option<BytesN<32>>`) as the receipt id's hex, or null. */
+export function decodeReceiptIdResult(retvalXdr: string): string | null {
+  const value = fromScVal(retvalXdr);
+  return value instanceof Uint8Array ? toHex(value) : null;
+}
+
+export type ReceiptEvent =
+  | { type: "recorded"; receiptId: string; wallet: string; amount: string }
+  | { type: "refunded"; receiptId: string; wallet: string };
+
+/**
+ * One of the contract's receipt events, from its topics and value as base64
+ * XDR (Soroban RPC's getEvents and stellar.expert both give them so):
+ *
+ * - `("receipt", "recorded", receipt_id)` with `(wallet, amount)`
+ * - `("receipt", "refunded", receipt_id)` with `wallet`
+ *
+ * Any other event (attester and admin changes) is null.
+ */
+export function decodeReceiptEvent(topicsXdr: string[], valueXdr: string): ReceiptEvent | null {
+  if (topicsXdr.length !== 3) return null;
+  const [scope, action, id] = topicsXdr.map(fromScVal);
+  if (scope !== "receipt" || !(id instanceof Uint8Array) || id.length !== 32) return null;
+  const value = fromScVal(valueXdr);
+  if (action === "recorded" && Array.isArray(value) && typeof value[0] === "string") {
+    return { type: "recorded", receiptId: toHex(id), wallet: value[0], amount: fromStroops(BigInt(value[1] as bigint)) };
+  }
+  if (action === "refunded" && typeof value === "string") return { type: "refunded", receiptId: toHex(id), wallet: value };
+  return null;
+}
+
+/** getEvents topic filters for the contract's receipt events: `("receipt", "recorded"|"refunded", *)`. */
+export function receiptEventTopics(): string[][] {
+  const sym = (s: string) => xdr.ScVal.scvSymbol(s).toXDR("base64");
+  return [
+    [sym("receipt"), sym("recorded"), "*"],
+    [sym("receipt"), sym("refunded"), "*"],
+  ];
 }
 
 // ------------------------------------------------------------------ networks

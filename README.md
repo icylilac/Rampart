@@ -92,15 +92,25 @@ delivery transaction and when it was recorded.
 - one Stellar transaction can back only one receipt, so a payment can't be claimed twice;
 - a receipt can only move from `Delivered` to `Refunded`.
 
-**Check one yourself:** no key or account needed.
+**Look one up in your browser:** the
+[receipts explorer](https://rampartpay.xyz/receipts?q=44a12070-a5d7-4fa3-9a10-af8dc923c1fc)
+finds receipts by wallet, session id, delivery transaction or receipt id. Your
+browser reads them from the contract over Soroban RPC and confirms each
+delivery on Horizon, with links to stellar.expert, so the page doesn't have to
+be trusted either. (A contract can't list a wallet's receipts by itself, so
+wallet searches gather leads from the contract's recent events and Rampart's
+`GET /v1/receipts`, then keep only what the contract confirms.)
+
+**Or from a terminal:** no key or account needed.
 
 ```sh
-pnpm run receipt:check CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT <session-id>
+pnpm run receipt:check CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT <session id | tx hash | receipt id | wallet>
 ```
 
 This reads the receipt from the contract and confirms its transaction on Horizon.
 Sessions and webhooks also carry the receipt (`contract_id`, `receipt_id`,
-`tx_hash`), so your app can link straight to it.
+`tx_hash`), so your app can link straight to it, for example to
+`https://rampartpay.xyz/receipts?q=<session id>`.
 
 ## Quick start
 
@@ -147,7 +157,7 @@ against Rampart without moving money.
 | `src/` | API, session engine, reconciler, provider adapters, Stellar checks |
 | `packages/sdk/` | `@rampart/sdk` for server and browser ([docs](packages/sdk/README.md)) |
 | `contracts/ramp-receipts/` | The Soroban receipts contract ([docs](contracts/README.md)) |
-| `site/` | Website and dashboard (React + Vite) |
+| `site/` | Website, dashboard and receipts explorer (React + Vite) |
 | `docs/reference.md` | Full reference: API, flows, statuses, data model, security, config |
 
 ## Status

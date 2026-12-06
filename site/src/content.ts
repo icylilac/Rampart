@@ -1,6 +1,9 @@
+export { CONTRACT, CONTRACT_URL } from "./lib/network";
+
 export const GITHUB = "https://github.com/icylilac/Rampart";
-export const CONTRACT = "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT";
-export const CONTRACT_URL = `https://stellar.expert/explorer/testnet/contract/${CONTRACT}`;
+
+/** The testnet receipt the landing page shows; the explorer opens it from there. */
+export const EXAMPLE_RECEIPT_SESSION = "44a12070-a5d7-4fa3-9a10-af8dc923c1fc";
 
 /** The hero's session log: one on-ramp, start to finish, including a lost webhook. */
 export type LogLine = { t: string; source: string; event: string; state?: string; tone?: "ok" | "warn" | "muted" };

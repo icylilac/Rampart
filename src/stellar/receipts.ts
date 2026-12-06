@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  Account,
   Address,
   BASE_FEE,
   Contract,
@@ -8,11 +7,14 @@ import {
   TransactionBuilder,
   nativeToScVal,
   rpc,
-  scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { config } from "../config";
 import { type AssetRef, networkPassphrase, toSdkAsset } from "./network";
+import { type OnchainReceipt, receiptIdHex, receiptNetwork, toStroops } from "./receipt-codec";
+import { ReceiptReader } from "./receipt-reader";
+
+export { type OnchainReceipt, fromStroops, parseReceipt, toStroops } from "./receipt-codec";
 
 /**
  * Client for the ramp-receipts contract (contracts/ramp-receipts): a public
@@ -29,19 +31,6 @@ export type ReceiptInput = {
   /** Decimal string with up to 7 decimals, e.g. "25.5". */
   amount: string;
   txHash: string;
-};
-
-export type OnchainReceipt = {
-  wallet: string;
-  direction: "ON" | "OFF";
-  provider: string;
-  asset: string;
-  amount: string;
-  txHash: string;
-  status: "DELIVERED" | "REFUNDED";
-  refundTxHash: string | null;
-  recordedAt: Date;
-  attester: string;
 };
 
 export interface ReceiptsClient {
@@ -76,21 +65,6 @@ export function receiptId(sessionId: string): Buffer {
   return createHash("sha256").update(sessionId, "utf8").digest();
 }
 
-/** "25.5" -> 255000000n (7 decimals). Rejects anything that isn't a positive amount. */
-export function toStroops(amount: string): bigint {
-  const m = /^(\d+)(?:\.(\d{1,7}))?$/.exec(amount.trim());
-  if (!m) throw new Error(`Not a Stellar amount: ${amount}`);
-  const stroops = BigInt(m[1]) * 10_000_000n + BigInt((m[2] ?? "").padEnd(7, "0"));
-  if (stroops <= 0n) throw new Error(`Amount must be positive: ${amount}`);
-  return stroops;
-}
-
-export function fromStroops(stroops: bigint): string {
-  const whole = stroops / 10_000_000n;
-  const frac = (stroops % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
-  return frac ? `${whole}.${frac}` : whole.toString();
-}
-
 /** The Stellar Asset Contract address the contract identifies an asset by. */
 export function assetContractId(asset: AssetRef): string {
   return toSdkAsset(asset).contractId(networkPassphrase());
@@ -116,35 +90,6 @@ export function recordArgs(attester: string, input: ReceiptInput): xdr.ScVal[] {
   ];
 }
 
-type RawReceipt = {
-  attester: string;
-  wallet: string;
-  direction: ["On"] | ["Off"];
-  provider: string;
-  asset: string;
-  amount: bigint;
-  tx_hash: Buffer;
-  status: ["Delivered"] | ["Refunded", Buffer | undefined | null];
-  recorded_at: bigint;
-};
-
-export function parseReceipt(raw: RawReceipt): OnchainReceipt {
-  const refunded = raw.status[0] === "Refunded";
-  const refundTx = refunded ? (raw.status[1] as Buffer | undefined | null) : null;
-  return {
-    wallet: raw.wallet,
-    direction: raw.direction[0] === "On" ? "ON" : "OFF",
-    provider: raw.provider,
-    asset: raw.asset,
-    amount: fromStroops(BigInt(raw.amount)),
-    txHash: Buffer.from(raw.tx_hash).toString("hex"),
-    status: refunded ? "REFUNDED" : "DELIVERED",
-    refundTxHash: refundTx ? Buffer.from(refundTx).toString("hex") : null,
-    recordedAt: new Date(Number(raw.recorded_at) * 1000),
-    attester: raw.attester,
-  };
-}
-
 function contractError(message: string): ReceiptContractError | null {
   const m = /Error\(Contract, #(\d+)\)/.exec(message);
   if (!m) return null;
@@ -157,25 +102,15 @@ export function sorobanRpcUrl(): string {
   return cfg.SOROBAN_RPC_URL ?? (cfg.STELLAR_NETWORK === "PUBLIC" ? "https://mainnet.sorobanrpc.com" : "https://soroban-testnet.stellar.org");
 }
 
-/** Reads simulate from this all-zero account, as the Stellar SDK does, so they need no key. */
-const NULL_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
-
 /** Reads a receipt from the contract. Needs no key: anyone can check a delivery. */
 export async function readReceipt(
   contractId: string,
   sessionId: string,
   net: { rpcUrl?: string; passphrase?: string } = {},
 ): Promise<OnchainReceipt | null> {
-  const server = new rpc.Server(net.rpcUrl ?? sorobanRpcUrl());
-  const passphrase = net.passphrase ?? networkPassphrase();
-  const tx = new TransactionBuilder(new Account(NULL_ACCOUNT, "0"), { fee: BASE_FEE, networkPassphrase: passphrase })
-    .addOperation(new Contract(contractId).call("get", xdr.ScVal.scvBytes(receiptId(sessionId))))
-    .setTimeout(60)
-    .build();
-  const sim = await server.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) throw new Error(`simulate get: ${sim.error}`);
-  const value = sim.result ? scValToNative(sim.result.retval) : null;
-  return value ? parseReceipt(value as RawReceipt) : null;
+  const network = receiptNetwork(config().STELLAR_NETWORK, { rpcUrl: net.rpcUrl ?? sorobanRpcUrl() });
+  const reader = new ReceiptReader({ network: { ...network, passphrase: net.passphrase ?? networkPassphrase() }, contractId });
+  return reader.get(receiptIdHex(sessionId));
 }
 
 /** The real client, over Soroban RPC. */

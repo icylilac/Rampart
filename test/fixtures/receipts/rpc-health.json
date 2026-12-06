@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "status": "healthy",
+    "latestLedger": 6105900,
+    "latestLedgerCloseTime": "1796553148",
+    "oldestLedger": 5984941,
+    "oldestLedgerCloseTime": "1795948350",
+    "ledgerRetentionWindow": 120960
+  }
+}

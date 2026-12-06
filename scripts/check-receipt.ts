@@ -1,50 +1,69 @@
 /**
- * Look up a ramp session's on-chain receipt, without trusting the service.
+ * Look up on-chain receipts, without trusting the service.
  *
- *   pnpm run receipt:check <contract C...> <session-id> [TESTNET|PUBLIC]
+ *   pnpm run receipt:check <contract C...> <session id | tx hash | receipt id | wallet G...> [TESTNET|PUBLIC]
  *
- * Reads the receipt straight from the ramp-receipts contract over Soroban
- * RPC (no key or .env needed), then confirms on Horizon that the delivery
- * transaction it names exists and succeeded.
+ * Reads straight from the ramp-receipts contract over Soroban RPC (no key or
+ * .env needed), then confirms on Horizon that each delivery transaction
+ * exists and succeeded. It shares its reads and decoding with the site's
+ * receipts explorer (src/stellar/receipt-reader.ts).
  */
-import { Networks } from "@stellar/stellar-sdk";
-import { readReceipt } from "../src/stellar/receipts";
+import { type OnchainReceipt, assetLabel, detectQuery, receiptNetwork } from "../src/stellar/receipt-codec";
+import { type FoundReceipt, ReceiptReader } from "../src/stellar/receipt-reader";
 
-const NETWORKS = {
-  TESTNET: { rpcUrl: "https://soroban-testnet.stellar.org", horizon: "https://horizon-testnet.stellar.org", passphrase: Networks.TESTNET },
-  PUBLIC: { rpcUrl: "https://mainnet.sorobanrpc.com", horizon: "https://horizon.stellar.org", passphrase: Networks.PUBLIC },
-} as const;
+const USAGE = "Usage: pnpm run receipt:check <contract C...> <session id | tx hash | receipt id | wallet G...> [TESTNET|PUBLIC]";
 
 async function main() {
-  const [contractId, sessionId, network = "TESTNET"] = process.argv.slice(2);
-  if (!contractId || !/^C[A-Z2-7]{55}$/.test(contractId) || !sessionId || !(network in NETWORKS)) {
-    console.error("Usage: pnpm run receipt:check <contract C...> <session-id> [TESTNET|PUBLIC]");
+  const [contractId, search, networkName = "TESTNET"] = process.argv.slice(2);
+  const query = detectQuery(search ?? "");
+  if (!contractId || !/^C[A-Z2-7]{55}$/.test(contractId) || !["TESTNET", "PUBLIC"].includes(networkName.toUpperCase())) {
+    console.error(USAGE);
     process.exit(2);
   }
-  const net = NETWORKS[network as keyof typeof NETWORKS];
-  const receipt = await readReceipt(contractId, sessionId, net);
-  if (!receipt) {
-    console.log(`✗ No receipt for session ${sessionId} in ${contractId}.`);
-    process.exitCode = 1;
-    return;
+  if (query.kind === "empty" || query.kind === "invalid") {
+    console.error(query.kind === "invalid" ? query.reason : USAGE);
+    process.exit(2);
   }
-  console.log(`Status:       ${receipt.status}${receipt.refundTxHash ? ` (refund tx ${receipt.refundTxHash})` : ""}`);
-  console.log(`Wallet:       ${receipt.wallet}`);
-  console.log(`Direction:    ${receipt.direction} via ${receipt.provider}`);
-  console.log(`Amount:       ${receipt.amount} of asset contract ${receipt.asset}`);
-  console.log(`Delivery tx:  ${receipt.txHash}`);
-  console.log(`Recorded:     ${receipt.recordedAt.toISOString()} by ${receipt.attester}`);
+  const network = receiptNetwork(networkName);
+  const reader = new ReceiptReader({ network, contractId });
+  const result = await reader.lookup(query);
 
-  const res = await fetch(`${net.horizon}/transactions/${receipt.txHash}`);
-  if (res.status === 404) {
-    console.log("✗ Horizon doesn't know the delivery transaction.");
+  if (result.kind === "not_found") {
+    console.log(`✗ No receipt for ${search} in ${contractId}.`);
     process.exitCode = 1;
     return;
   }
-  if (!res.ok) throw new Error(`Horizon returned HTTP ${res.status}`);
-  const tx = (await res.json()) as { successful: boolean; ledger: number };
-  console.log(tx.successful ? `✓ Delivery transaction succeeded in ledger ${tx.ledger}.` : "✗ Delivery transaction failed on Stellar.");
-  process.exitCode = tx.successful ? 0 : 1;
+  if (result.kind === "wallet") {
+    for (const s of result.sources) {
+      const span = s.from ? ` (${s.from.toISOString()} to ${s.to?.toISOString() ?? "now"})` : "";
+      console.log(`Source ${s.source}: ${s.ok ? `${s.events} receipt events${span}` : `unavailable, ${s.error}`}`);
+    }
+    for (const r of result.rejected) console.log(`! ${r.sources.join(", ")} listed ${r.receiptId}: ${r.reason}`);
+    console.log(`${result.receipts.length} receipt(s) for ${result.wallet}.\n`);
+    if (result.receipts.length === 0) process.exitCode = 1;
+  }
+  const found = result.kind === "wallet" ? result.receipts : [result.found];
+  for (const f of found) {
+    if (!(await print(reader, f))) process.exitCode = 1;
+  }
+}
+
+async function print(reader: ReceiptReader, f: FoundReceipt): Promise<boolean> {
+  const r: OnchainReceipt = f.receipt;
+  const asset = assetLabel(reader.network, r.asset);
+  console.log(`Receipt:      ${f.receiptId}`);
+  console.log(`Status:       ${r.status}${r.refundTxHash ? ` (refund tx ${r.refundTxHash})` : ""}${f.refundedAt ? ` at ${f.refundedAt.toISOString()}` : ""}`);
+  console.log(`Wallet:       ${r.wallet}`);
+  console.log(`Direction:    ${r.direction} via ${r.provider}`);
+  console.log(`Amount:       ${r.amount} ${asset.code ?? "of asset contract"}${asset.code ? "" : ` ${r.asset}`}`);
+  console.log(`Delivery tx:  ${r.txHash}`);
+  console.log(`Recorded:     ${r.recordedAt.toISOString()} by ${r.attester}${f.recordTxHash ? ` in tx ${f.recordTxHash}` : ""}`);
+
+  const tx = await reader.horizonTx(r.txHash);
+  const ok = tx.found && tx.successful;
+  if (!tx.found) console.log("✗ Horizon doesn't know the delivery transaction.\n");
+  else console.log(tx.successful ? `✓ Delivery transaction succeeded in ledger ${tx.ledger} at ${tx.createdAt.toISOString()}.\n` : "✗ Delivery transaction failed on Stellar.\n");
+  return ok;
 }
 
 main().catch((e) => {

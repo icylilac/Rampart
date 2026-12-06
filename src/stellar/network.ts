@@ -1,11 +1,6 @@
 import { Asset, Networks } from "@stellar/stellar-sdk";
 import { config } from "../config";
-
-// Circle's USDC issuers.
-const USDC_ISSUER = {
-  TESTNET: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
-  PUBLIC: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
-} as const;
+import { USDC_ISSUER } from "./receipt-codec";
 
 export function networkPassphrase(): string {
   return config().STELLAR_NETWORK === "PUBLIC" ? Networks.PUBLIC : Networks.TESTNET;

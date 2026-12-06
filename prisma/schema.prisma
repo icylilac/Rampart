@@ -175,6 +175,7 @@ model RampSession {
   @@unique([projectId, livemode, externalReference])
   @@index([provider, providerRef])
   @@index([status, lastPolledAt])
+  @@index([walletAddress])
   @@map("ramp_sessions")
 }
 

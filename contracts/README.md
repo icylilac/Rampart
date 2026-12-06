@@ -19,6 +19,13 @@ Stellar. It holds no funds and moves none.
 | `set_admin(new_admin)` | admin + new admin | Hand over the admin role |
 | `upgrade(wasm_hash)` | admin | Replace the code, keeping storage |
 
+**Events:** `("receipt", "recorded", receipt_id)` with `(wallet, amount)`,
+`("receipt", "refunded", receipt_id)` with `wallet`, `("attester", "added" | "removed")`
+with the attester, and `("admin",)` with the new admin. The contract can't list a
+wallet's receipts, so the [receipts explorer](https://rampartpay.xyz/receipts)
+finds them through these events (and Rampart's `GET /v1/receipts`), then reads
+each one with `get`.
+
 **Rules:** each receipt is written once; one transaction backs at most one
 receipt; amounts must be positive. The errors are `NotAttester`,
 `AlreadyRecorded`, `TxAlreadyUsed`, `NotFound`, `AlreadyRefunded` and

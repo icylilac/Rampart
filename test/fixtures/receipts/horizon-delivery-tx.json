@@ -1,0 +1,11 @@
+{
+  "_note": "Horizon's GET /transactions/:hash, trimmed to its summary fields",
+  "id": "6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975",
+  "hash": "6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975",
+  "successful": true,
+  "ledger": 5275234,
+  "created_at": "2026-10-19T08:49:17Z",
+  "source_account": "GBSRRF6TG3DV6QVUOEUEQ2AY73QYLAU62EACO2Y3VUL5ZTU4WBKFLIRV",
+  "fee_charged": "100",
+  "operation_count": 1
+}

@@ -189,6 +189,7 @@ main > .box + .box { border-top: 0; }
 .receipt-foot { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px 0 18px; border-top: 1px dashed #C9CED8; color: var(--muted); font-size: 12px; }
 .receipt-foot:hover { color: var(--ink); }
 .receipt-foot .icon { width: 14px; height: 14px; }
+.receipt-foot-sub { border-top: 0; padding-top: 0; font-size: 11px; }
 
 /* Providers */
 .prov-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 48px; border: 1px solid var(--line); }

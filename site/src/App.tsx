@@ -7,8 +7,9 @@ import { Icon } from "./components/Icon";
 import { RampVisual } from "./components/RampVisual";
 import { ReceiptsPage } from "./components/Receipts";
 import { SessionLog } from "./components/SessionLog";
-import { CONTRACT, CONTRACT_URL, FAILURES, GITHUB, PROVIDERS } from "./content";
+import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
 import { getToken } from "./lib/api";
+import { NETWORK_NAME, receiptsPath } from "./lib/network";
 import { Link, navigate, safeNext, useLocation } from "./lib/router";
 
 const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
@@ -82,11 +83,11 @@ function Home({ signedIn }: { signedIn: boolean }) {
 
   return (
     <>
-      <a className="announce" href={CONTRACT_URL} target="_blank" rel="noreferrer">
+      <Link className="announce" to={receiptsPath()}>
         <span className="sq" />
-        Receipts contract live on Stellar testnet <span aria-hidden>-&gt;</span>
+        Receipts contract live on Stellar {NETWORK_NAME === "PUBLIC" ? "mainnet" : "testnet"}: look one up <span aria-hidden>-&gt;</span>
         <span className="sq" />
-      </a>
+      </Link>
 
       <div className="page">
         <header className="nav box">
@@ -98,6 +99,9 @@ function Home({ signedIn }: { signedIn: boolean }) {
             <a className="nav-icon" href={GITHUB} aria-label="GitHub" target="_blank" rel="noreferrer">
               <Icon name="github" />
             </a>
+            <Link className="btn btn-outline hide-sm" to={receiptsPath()}>
+              Receipts
+            </Link>
             <a className="btn btn-outline hide-sm" href={DOCS} target="_blank" rel="noreferrer">
               Docs
             </a>
@@ -118,6 +122,7 @@ function Home({ signedIn }: { signedIn: boolean }) {
                   {label}
                 </a>
               ))}
+              <Link to={receiptsPath()}>Receipts explorer</Link>
               <a href={DOCS} target="_blank" rel="noreferrer">
                 Docs
               </a>
@@ -224,6 +229,11 @@ function Home({ signedIn }: { signedIn: boolean }) {
                 <li>Refunds recorded</li>
                 <li>Holds no funds</li>
               </ul>
+              <div className="actions">
+                <Link className="btn btn-solid" to={receiptsPath()}>
+                  Look up a receipt <Icon name="arrow" />
+                </Link>
+              </div>
             </div>
             <div className="receipt-wrap">
               <div className="receipt">
@@ -237,7 +247,7 @@ function Home({ signedIn }: { signedIn: boolean }) {
                   <dt>Direction</dt>
                   <dd>ON via STRIPE</dd>
                   <dt>Amount</dt>
-                  <dd>25.5 USDC</dd>
+                  <dd>25.5 XLM</dd>
                   <dt>Wallet</dt>
                   <dd>GDMK…SPYG</dd>
                   <dt>Delivery tx</dt>
@@ -245,8 +255,11 @@ function Home({ signedIn }: { signedIn: boolean }) {
                   <dt>Ledger</dt>
                   <dd>5275234</dd>
                 </dl>
-                <a className="receipt-foot" href={CONTRACT_URL} target="_blank" rel="noreferrer">
-                  {CONTRACT.slice(0, 8)}…{CONTRACT.slice(-6)} on stellar.expert <Icon name="arrow" />
+                <Link className="receipt-foot" to={receiptsPath(EXAMPLE_RECEIPT_SESSION)}>
+                  Open this receipt in the explorer <Icon name="arrow" />
+                </Link>
+                <a className="receipt-foot receipt-foot-sub" href={CONTRACT_URL} target="_blank" rel="noreferrer">
+                  {CONTRACT.slice(0, 8)}…{CONTRACT.slice(-6)} on stellar.expert
                 </a>
               </div>
             </div>
@@ -289,7 +302,10 @@ function Home({ signedIn }: { signedIn: boolean }) {
             <img src="icon.svg" alt="" />
             Rampart
           </span>
-          <span className="mono-label">Non-custodial · KYC and payouts by licensed partners</span>
+          <span className="footer-links mono-label">
+            <Link to={receiptsPath()}>Receipts explorer</Link>
+            <span>Non-custodial · KYC and payouts by licensed partners</span>
+          </span>
         </footer>
       </div>
     </>

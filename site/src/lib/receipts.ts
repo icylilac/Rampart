@@ -1,28 +1,22 @@
 import { expertUrl, receiptNetwork, type ExpertKind } from "@receipts/receipt-codec";
 import { ReceiptReader, rampartLeadSource } from "@receipts/receipt-reader";
 import { API_URL } from "./api";
+import { CONTRACT, NETWORK_NAME } from "./network";
+
+export { CONTRACT, CONTRACT_URL, receiptsPath } from "./network";
 
 /**
- * Which receipts contract the explorer reads, on which network. Set at build
- * time; the defaults are Rampart's testnet deployment and SDF's public RPC
- * and Horizon, all of which allow browser requests.
- *
- *   VITE_STELLAR_NETWORK        TESTNET (default) or PUBLIC
- *   VITE_RECEIPTS_CONTRACT_ID   the ramp-receipts contract (C...)
- *   VITE_SOROBAN_RPC_URL        optional RPC override
- *   VITE_HORIZON_URL            optional Horizon override
+ * The explorer's chain access: SDF's public Soroban RPC and Horizon for the
+ * configured network (see ./network.ts), both of which allow browser requests.
  */
 const env = import.meta.env as Record<string, string | undefined>;
 
-export const NETWORK = receiptNetwork(env.VITE_STELLAR_NETWORK || "TESTNET", {
+export const NETWORK = receiptNetwork(NETWORK_NAME, {
   rpcUrl: env.VITE_SOROBAN_RPC_URL,
   horizonUrl: env.VITE_HORIZON_URL,
 });
 
-export const CONTRACT = env.VITE_RECEIPTS_CONTRACT_ID || "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT";
-
 export const expert = (kind: ExpertKind, id: string) => expertUrl(NETWORK, kind, id);
-export const CONTRACT_URL = expert("contract", CONTRACT);
 
 /** A fresh reader per search, so each one fetches the event indexes anew. */
 export function newReader(): ReceiptReader {
@@ -35,6 +29,3 @@ export function newReader(): ReceiptReader {
     stellarExpert: false,
   });
 }
-
-/** The explorer's address for a search, e.g. /receipts?q=44a12070-... */
-export const receiptsPath = (q?: string) => (q ? `/receipts?q=${encodeURIComponent(q)}` : "/receipts");

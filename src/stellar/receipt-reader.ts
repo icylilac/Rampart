@@ -3,6 +3,7 @@ import {
   type OnchainReceipt,
   type ReceiptEvent,
   type ReceiptNetwork,
+  type ReceiptQuery,
   bytes32Arg,
   decodeReceiptEvent,
   decodeReceiptIdResult,
@@ -30,6 +31,8 @@ export type ReaderOptions = {
   network: ReceiptNetwork;
   contractId: string;
   fetch?: FetchLike;
+  /** More places to find a wallet's receipts, besides the contract's events. */
+  leadSources?: LeadSource[];
 };
 
 /** A read failed: the RPC, Horizon or an index couldn't be reached or refused the request. */
@@ -89,16 +92,67 @@ function ledgerOf(token: string): number | null {
   return m ? Number(BigInt(m[1]) >> 32n) : null;
 }
 
+/** A pointer to a receipt: worth reading from the contract, not trusted by itself. */
+export type ReceiptLead = {
+  receiptId: string;
+  source: SourceName;
+  recordTxHash?: string | null;
+  refundedAt?: Date | null;
+};
+
+/** Lists leads to a wallet's receipts from somewhere other than the event indexes (e.g. a Rampart server). */
+export type LeadSource = (wallet: string) => Promise<{ leads: ReceiptLead[]; report: SourceReport }>;
+
+export type FoundReceipt = {
+  receiptId: string;
+  contractId: string;
+  /** As the contract returned it just now. */
+  receipt: OnchainReceipt;
+  /** The transaction that recorded it, if an index saw it. */
+  recordTxHash: string | null;
+  /** When it was marked refunded. The contract doesn't store this; it comes from the refund event, if an index saw it. */
+  refundedAt: Date | null;
+  /** Which sources pointed to it. */
+  foundBy: SourceName[];
+};
+
+export type WalletReceipts = {
+  wallet: string;
+  receipts: FoundReceipt[];
+  sources: SourceReport[];
+  /** Leads the contract didn't confirm. */
+  rejected: { receiptId: string; sources: SourceName[]; reason: string }[];
+};
+
+export type LookupResult =
+  | { kind: "receipt"; via: "session" | "tx" | "receipt_id"; found: FoundReceipt }
+  | ({ kind: "wallet" } & WalletReceipts)
+  | { kind: "not_found"; query: ReceiptQuery };
+
+const leadFromEvent = (e: IndexedEvent): ReceiptLead => ({
+  receiptId: e.receiptId,
+  source: e.source,
+  recordTxHash: e.type === "recorded" ? e.txHash : null,
+  refundedAt: e.type === "refunded" ? e.at : null,
+});
+
+async function inBatches<T>(items: T[], size: number, run: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(run));
+}
+
 export class ReceiptReader {
   readonly network: ReceiptNetwork;
   readonly contractId: string;
   protected readonly fetch: FetchLike;
+  protected readonly leadSources: LeadSource[];
+  private scans?: Promise<EventScan[]>;
 
   constructor(opts: ReaderOptions) {
     if (!/^C[A-Z2-7]{55}$/.test(opts.contractId)) throw new Error(`Not a contract address: ${opts.contractId}`);
     this.network = opts.network;
     this.contractId = opts.contractId;
     this.fetch = opts.fetch ?? ((url, init) => globalThis.fetch(url, init));
+    this.leadSources = opts.leadSources ?? [];
   }
 
   /** One Soroban RPC call. */
@@ -214,6 +268,88 @@ export class ReceiptReader {
       return { events, report: { ...report, ok: true, events: events.length } };
     } catch (e) {
       return { events, report: { ...report, error: (e as Error).message } };
+    }
+  }
+
+  /** Both event sources, fetched once per reader. */
+  events(): Promise<EventScan[]> {
+    this.scans ??= Promise.all([this.rpcEvents(), this.expertEvents()]);
+    return this.scans;
+  }
+
+  /** Every lead to a wallet's receipts: its events in either index, and whatever the extra sources list. */
+  protected async leadsFor(wallet: string): Promise<{ leads: ReceiptLead[]; reports: SourceReport[] }> {
+    const [scans, extra] = await Promise.all([this.events(), Promise.all(this.leadSources.map((s) => s(wallet)))]);
+    const leads: ReceiptLead[] = [];
+    for (const scan of scans) {
+      for (const e of scan.events) if (e.wallet === wallet) leads.push(leadFromEvent(e));
+    }
+    for (const x of extra) leads.push(...x.leads);
+    return { leads, reports: [...scans.map((s) => s.report), ...extra.map((x) => x.report)] };
+  }
+
+  /** What the leads add that the contract doesn't store: the recording transaction and when it was refunded. */
+  protected found(receiptId: string, receipt: OnchainReceipt, leads: ReceiptLead[]): FoundReceipt {
+    const mine = leads.filter((l) => l.receiptId === receiptId);
+    return {
+      receiptId,
+      contractId: this.contractId,
+      receipt,
+      recordTxHash: mine.find((l) => l.recordTxHash)?.recordTxHash ?? null,
+      refundedAt: receipt.status === "REFUNDED" ? (mine.find((l) => l.refundedAt)?.refundedAt ?? null) : null,
+      foundBy: [...new Set(mine.map((l) => l.source))],
+    };
+  }
+
+  /** A receipt by its id, with what the event indexes know about it. */
+  async receipt(receiptId: string): Promise<FoundReceipt | null> {
+    const receipt = await this.get(receiptId);
+    if (!receipt) return null;
+    const scans = await this.events();
+    const leads = scans.flatMap((s) => s.events.filter((e) => e.receiptId === receiptId).map(leadFromEvent));
+    return this.found(receiptId, receipt, leads);
+  }
+
+  /**
+   * A wallet's receipts. Every lead, from any source, is read again from
+   * the contract, and only receipts the contract says belong to the wallet
+   * are listed; the rest are returned as rejected, with why.
+   */
+  async walletReceipts(wallet: string): Promise<WalletReceipts> {
+    const { leads, reports } = await this.leadsFor(wallet);
+    const ids = [...new Set(leads.map((l) => l.receiptId))];
+    const receipts: FoundReceipt[] = [];
+    const rejected: WalletReceipts["rejected"] = [];
+    await inBatches(ids, 5, async (id) => {
+      const sources = [...new Set(leads.filter((l) => l.receiptId === id).map((l) => l.source))];
+      const receipt = await this.get(id);
+      if (!receipt) rejected.push({ receiptId: id, sources, reason: "The contract has no receipt with this id." });
+      else if (receipt.wallet !== wallet) rejected.push({ receiptId: id, sources, reason: `The contract says this receipt is for ${receipt.wallet}.` });
+      else receipts.push(this.found(id, receipt, leads));
+    });
+    receipts.sort((a, b) => b.receipt.recordedAt.getTime() - a.receipt.recordedAt.getTime());
+    return { wallet, receipts, sources: reports, rejected };
+  }
+
+  /** Finds whatever a search names: a session's receipt, a transaction's, a receipt by id, or a wallet's receipts. */
+  async lookup(query: ReceiptQuery): Promise<LookupResult> {
+    switch (query.kind) {
+      case "session": {
+        const found = await this.receipt(query.receiptId);
+        return found ? { kind: "receipt", via: "session", found } : { kind: "not_found", query };
+      }
+      case "hash": {
+        // A delivery transaction first; a receipt id is the less likely paste.
+        const byTx = await this.receiptForTx(query.hash);
+        const found = byTx ? await this.receipt(byTx) : null;
+        if (found) return { kind: "receipt", via: "tx", found };
+        const byId = await this.receipt(query.hash);
+        return byId ? { kind: "receipt", via: "receipt_id", found: byId } : { kind: "not_found", query };
+      }
+      case "wallet":
+        return { kind: "wallet", ...(await this.walletReceipts(query.wallet)) };
+      default:
+        throw new Error(`Nothing to look up: ${query.kind}`);
     }
   }
 

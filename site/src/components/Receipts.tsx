@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { assetLabel, detectQuery, formatAmount, shorten, type ReceiptQuery } from "@receipts/receipt-codec";
-import type { FoundReceipt, HorizonCheck as HorizonResult, LookupResult } from "@receipts/receipt-reader";
+import type { FoundReceipt, HorizonCheck as HorizonResult, LookupResult, SourceName, WalletReceipts } from "@receipts/receipt-reader";
 import { GITHUB } from "../content";
 import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptsPath } from "../lib/receipts";
 import { Link, navigate, useLocation } from "../lib/router";
@@ -187,8 +187,18 @@ function Found({ result }: { result: LookupResult }) {
     return (
       <section className="box section rx-list">
         <h2 className="rx-h2">
-          {result.receipts.length} receipt{result.receipts.length === 1 ? "" : "s"} for {shorten(result.wallet)}
+          {result.receipts.length} receipt{result.receipts.length === 1 ? "" : "s"} for{" "}
+          <a className="text-link" href={expert("account", result.wallet)} target="_blank" rel="noreferrer" title={result.wallet}>
+            {shorten(result.wallet)}
+          </a>
         </h2>
+        <Sources result={result} />
+        {result.receipts.length === 0 && (
+          <p className="muted">
+            None of the sources above lists a receipt for this wallet that the contract confirms. If a source was unavailable or only covers recent
+            days, an older receipt can still be opened by its session id or delivery transaction.
+          </p>
+        )}
         {result.receipts.map((f) => (
           <ReceiptCard key={f.receiptId} found={f} />
         ))}
@@ -201,6 +211,52 @@ function Found({ result }: { result: LookupResult }) {
       <span className="mono-label">Found by {via}</span>
       <ReceiptCard found={result.found} />
     </section>
+  );
+}
+
+const SOURCE_INFO: Record<SourceName, { name: string; scope: string }> = {
+  rpc: { name: "Soroban RPC events", scope: "the contract's own events; RPC keeps only recent ledgers" },
+  "stellar.expert": { name: "stellar.expert index", scope: "the contract's full event history, indexed by a third party" },
+  rampart: { name: "Rampart API", scope: "receipts the service says it recorded, from its database" },
+};
+
+/**
+ * Where the wallet's receipts were looked for. The contract can't list a
+ * wallet's receipts by itself, so leads come from these; each receipt shown
+ * was then read from the contract, and leads it didn't confirm are called out.
+ */
+function Sources({ result }: { result: WalletReceipts }) {
+  return (
+    <div className="rx-sources">
+      <ul>
+        {result.sources.map((s) => (
+          <li key={s.source}>
+            <span className={`rx-dot ${s.ok ? "ok" : "bad"}`} aria-hidden />
+            <b>{SOURCE_INFO[s.source].name}</b>
+            <span className="muted">
+              {s.ok
+                ? `${s.events} ${s.source === "rampart" ? "receipt" : "receipt event"}${s.events === 1 ? "" : "s"}${s.truncated ? " (first pages only)" : ""}`
+                : `unavailable: ${s.error}`}
+              {s.from && s.to ? ` · covers ${utc(s.from).slice(0, 10)} to ${utc(s.to).slice(0, 10)}` : ""}
+            </span>
+            <span className="rx-source-scope muted">{SOURCE_INFO[s.source].scope}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="muted">
+        A contract can't be asked for a wallet's receipts, so these sources only point at them. Every receipt below was read again from the
+        contract, which decides what is listed. The contract's whole event history is also on{" "}
+        <a className="text-link" href={CONTRACT_URL} target="_blank" rel="noreferrer">
+          stellar.expert
+        </a>
+        .
+      </p>
+      {result.rejected.map((r) => (
+        <p key={r.receiptId} className="rx-check warn">
+          ! {r.sources.map((s) => SOURCE_INFO[s].name).join(" and ")} listed receipt {shorten(r.receiptId, 8, 6)}, but: {r.reason}
+        </p>
+      ))}
+    </div>
   );
 }
 

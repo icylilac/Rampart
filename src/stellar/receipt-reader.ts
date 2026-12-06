@@ -33,6 +33,12 @@ export type ReaderOptions = {
   fetch?: FetchLike;
   /** More places to find a wallet's receipts, besides the contract's events. */
   leadSources?: LeadSource[];
+  /**
+   * Search stellar.expert's event index too (default true). Its API answers
+   * servers and scripts but refuses other sites' browser requests (403 for
+   * any Origin but its own), so the explorer page turns it off.
+   */
+  stellarExpert?: boolean;
 };
 
 /** A read failed: the RPC, Horizon or an index couldn't be reached or refused the request. */
@@ -182,6 +188,7 @@ export class ReceiptReader {
   readonly contractId: string;
   protected readonly fetch: FetchLike;
   protected readonly leadSources: LeadSource[];
+  protected readonly useExpert: boolean;
   private scans?: Promise<EventScan[]>;
 
   constructor(opts: ReaderOptions) {
@@ -190,6 +197,7 @@ export class ReceiptReader {
     this.contractId = opts.contractId;
     this.fetch = opts.fetch ?? ((url, init) => globalThis.fetch(url, init));
     this.leadSources = opts.leadSources ?? [];
+    this.useExpert = opts.stellarExpert ?? true;
   }
 
   /** One Soroban RPC call. */
@@ -308,9 +316,9 @@ export class ReceiptReader {
     }
   }
 
-  /** Both event sources, fetched once per reader. */
+  /** The event sources, fetched once per reader. */
   events(): Promise<EventScan[]> {
-    this.scans ??= Promise.all([this.rpcEvents(), this.expertEvents()]);
+    this.scans ??= Promise.all(this.useExpert ? [this.rpcEvents(), this.expertEvents()] : [this.rpcEvents()]);
     return this.scans;
   }
 

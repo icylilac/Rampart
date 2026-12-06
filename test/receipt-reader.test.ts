@@ -169,6 +169,15 @@ describe("ReceiptReader", () => {
     expect(await down(WALLET)).toEqual({ leads: [], report: { source: "rampart", ok: false, events: 0, error: "Rampart API: returned HTTP 429" } });
   });
 
+  it("leaves stellar.expert out when told to, as browsers on other sites must", async () => {
+    const fake = fakeFetch({ events: "empty", expert: "events" });
+    const r = new ReceiptReader({ network: receiptNetwork("TESTNET"), contractId: CONTRACT, fetch: fake.fetch, stellarExpert: false });
+    const res = await r.walletReceipts(WALLET);
+    expect(res.receipts).toEqual([]);
+    expect(res.sources.map((s) => s.source)).toEqual(["rpc"]);
+    expect(fake.calls).not.toContain("expert");
+  });
+
   it("confirms the delivery on Horizon", async () => {
     const { reader: r } = reader();
     expect(await r.horizonTx(DELIVERY_TX)).toEqual({

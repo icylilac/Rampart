@@ -31,6 +31,8 @@ export function newReader(): ReceiptReader {
     contractId: CONTRACT,
     // The Rampart API adds receipts older than RPC's window; the contract still has the last word.
     leadSources: [rampartLeadSource({ apiUrl: API_URL, contractId: CONTRACT })],
+    // stellar.expert's API refuses requests from other sites' pages.
+    stellarExpert: false,
   });
 }
 

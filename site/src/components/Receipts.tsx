@@ -111,7 +111,7 @@ export function ReceiptsPage() {
             </div>
           </label>
           <span id="rx-kind" className="field-hint" aria-live="polite">
-            {typed.kind === "invalid" && input.trim() ? typed.reason : KIND_LABEL[typed.kind] ? `Searching as: ${KIND_LABEL[typed.kind]}` : " "}
+            {typed.kind === "invalid" && input.trim() && input.trim() !== q ? typed.reason : KIND_LABEL[typed.kind] ? `Searching as: ${KIND_LABEL[typed.kind]}` : " "}
           </span>
         </form>
 

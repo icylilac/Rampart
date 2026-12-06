@@ -1,0 +1,51 @@
+{
+  "_links": {
+    "self": {
+      "href": "/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT/events?order=desc&limit=200"
+    },
+    "prev": {
+      "href": "/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT/events?order=asc&limit=200&cursor=022656970393698305-0000"
+    },
+    "next": {
+      "href": "/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT/events?order=desc&limit=200&cursor=022656880199380993-0000"
+    }
+  },
+  "_embedded": {
+    "records": [
+      {
+        "id": "022656970393698305-0000",
+        "ts": 1792399772,
+        "contract": "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT",
+        "initiator": "GACZV7NOIP7KGN3QPAVC3NOTML6K4T7QKUCNY4QQOAVEXZDYCMJUDOBY",
+        "topics": [
+          "receipt",
+          "recorded",
+          "CAQ7RP2NHR5GEOPTCOYYMHKUAWYAPDTKLSGUEQOODM6TFQVX2BDPAU65"
+        ],
+        "topicsXdr": [
+          "AAAADwAAAAdyZWNlaXB0AA==",
+          "AAAADwAAAAhyZWNvcmRlZA==",
+          "AAAADQAAACAh+L9NPHpiOfMTsYYdVAWwB45qXI1CQc4bPTLCt9BG8A=="
+        ],
+        "bodyXdr": "AAAAEAAAAAEAAAACAAAAEgAAAAAAAAAA2KIdKsyHNDT9HTDKLSgsSCqD4k4tcx7Fm/SsOVNetzkAAAAKAAAAAAAAAAAAAAAADzL9wA==",
+        "paging_token": "022656970393698305-0000"
+      },
+      {
+        "id": "022656880199380993-0000",
+        "ts": 1792399667,
+        "contract": "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT",
+        "initiator": "GAGZMZL3CQIDQW5SKJ7QQPDHEGFG4W7OQ7CBR6AHUAO2UYF2ACH6VI7R",
+        "topics": [
+          "attester",
+          "added"
+        ],
+        "topicsXdr": [
+          "AAAADwAAAAhhdHRlc3Rlcg==",
+          "AAAADwAAAAVhZGRlZAAAAA=="
+        ],
+        "bodyXdr": "AAAAEgAAAAAAAAAABZr9rkP+ozdweCottdNi/K5P8FUE3HIQcCpL5HgTE0E=",
+        "paging_token": "022656880199380993-0000"
+      }
+    ]
+  }
+}

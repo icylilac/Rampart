@@ -1,0 +1,30 @@
+{
+  "_note": "getEvents in Soroban RPC's shape, carrying the testnet contract's real 'receipt recorded' event (topic and value XDR as stellar.expert has them; ledger and transaction as Horizon has them). The event is older than RPC's 7-day window, so RPC itself can no longer return it.",
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "events": [
+      {
+        "type": "contract",
+        "ledger": 5275237,
+        "ledgerClosedAt": "2026-10-19T08:49:32Z",
+        "contractId": "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT",
+        "id": "0022656970393698305-0000000000",
+        "operationIndex": 0,
+        "transactionIndex": 1,
+        "txHash": "d7ee4c84b293c1692f8fcb20e718f9a0cdbdb52c33e67231f8da1b089b82381b",
+        "topic": [
+          "AAAADwAAAAdyZWNlaXB0AA==",
+          "AAAADwAAAAhyZWNvcmRlZA==",
+          "AAAADQAAACAh+L9NPHpiOfMTsYYdVAWwB45qXI1CQc4bPTLCt9BG8A=="
+        ],
+        "value": "AAAAEAAAAAEAAAACAAAAEgAAAAAAAAAA2KIdKsyHNDT9HTDKLSgsSCqD4k4tcx7Fm/SsOVNetzkAAAAKAAAAAAAAAAAAAAAADzL9wA=="
+      }
+    ],
+    "cursor": "0022656970393698305-0000000000",
+    "latestLedger": 5280000,
+    "oldestLedger": 5160000,
+    "latestLedgerCloseTime": "1792427000",
+    "oldestLedgerCloseTime": "1791822000"
+  }
+}

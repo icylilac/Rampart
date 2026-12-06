@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "events": [],
+    "cursor": "0025748118486122495-4294967295",
+    "latestLedger": 6105900,
+    "oldestLedger": 5984941,
+    "latestLedgerCloseTime": "1796553148",
+    "oldestLedgerCloseTime": "1795948350"
+  }
+}

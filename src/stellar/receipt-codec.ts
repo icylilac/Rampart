@@ -1,4 +1,4 @@
-import { hash } from "@stellar/stellar-sdk";
+import { Asset, Networks, hash } from "@stellar/stellar-sdk";
 
 /**
  * Encoding and decoding for the ramp-receipts contract (contracts/ramp-receipts)
@@ -81,4 +81,90 @@ export function parseReceipt(raw: RawReceipt): OnchainReceipt {
     recordedAt: new Date(Number(raw.recorded_at) * 1000),
     attester: raw.attester,
   };
+}
+
+// ------------------------------------------------------------------ networks
+
+export type NetworkName = "TESTNET" | "PUBLIC";
+
+/** Circle's USDC issuers. */
+export const USDC_ISSUER: Record<NetworkName, string> = {
+  TESTNET: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+  PUBLIC: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+};
+
+export type ReceiptNetwork = {
+  name: NetworkName;
+  passphrase: string;
+  rpcUrl: string;
+  horizonUrl: string;
+  /** stellar.expert's path segment for the network. */
+  expert: "testnet" | "public";
+};
+
+/** Public endpoints for each network; any of them can be overridden. */
+export const NETWORKS: Record<NetworkName, ReceiptNetwork> = {
+  TESTNET: {
+    name: "TESTNET",
+    passphrase: Networks.TESTNET,
+    rpcUrl: "https://soroban-testnet.stellar.org",
+    horizonUrl: "https://horizon-testnet.stellar.org",
+    expert: "testnet",
+  },
+  PUBLIC: {
+    name: "PUBLIC",
+    passphrase: Networks.PUBLIC,
+    rpcUrl: "https://mainnet.sorobanrpc.com",
+    horizonUrl: "https://horizon.stellar.org",
+    expert: "public",
+  },
+};
+
+export function receiptNetwork(name: string = "TESTNET", overrides: { rpcUrl?: string; horizonUrl?: string } = {}): ReceiptNetwork {
+  const upper = name.toUpperCase();
+  if (upper !== "TESTNET" && upper !== "PUBLIC") throw new Error(`Unknown Stellar network: ${name}`);
+  const base = NETWORKS[upper];
+  return {
+    ...base,
+    rpcUrl: (overrides.rpcUrl || base.rpcUrl).replace(/\/+$/, ""),
+    horizonUrl: (overrides.horizonUrl || base.horizonUrl).replace(/\/+$/, ""),
+  };
+}
+
+export type ExpertKind = "contract" | "tx" | "account";
+
+/** A stellar.expert page for a contract, transaction or account (or contract wallet). */
+export function expertUrl(net: Pick<ReceiptNetwork, "expert">, kind: ExpertKind, id: string): string {
+  const path = kind === "account" && id.startsWith("C") ? "contract" : kind;
+  return `https://stellar.expert/explorer/${net.expert}/${path}/${id}`;
+}
+
+// ------------------------------------------------------------------ assets and amounts
+
+/** Stellar Asset Contract addresses of the assets the ramp delivers, by contract id. */
+export function knownAssets(net: Pick<ReceiptNetwork, "name" | "passphrase">): Record<string, { code: string; issuer: string | null }> {
+  const usdc = new Asset("USDC", USDC_ISSUER[net.name]);
+  return {
+    [Asset.native().contractId(net.passphrase)]: { code: "XLM", issuer: null },
+    [usdc.contractId(net.passphrase)]: { code: "USDC", issuer: USDC_ISSUER[net.name] },
+  };
+}
+
+/** "USDC", "XLM", or a shortened contract address for assets the explorer doesn't know. */
+export function assetLabel(net: Pick<ReceiptNetwork, "name" | "passphrase">, assetContract: string): { code: string | null; label: string } {
+  const known = knownAssets(net)[assetContract];
+  return known ? { code: known.code, label: known.code } : { code: null, label: shorten(assetContract) };
+}
+
+/** "25.5" -> "25.50"; "1234567.1234567" -> "1,234,567.1234567". At least two decimals, never rounded. */
+export function formatAmount(amount: string): string {
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(amount);
+  if (!m) return amount;
+  const whole = m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${m[1]}${whole}.${(m[3] ?? "").padEnd(2, "0")}`;
+}
+
+/** GDMKEHJK...SPYG: the first and last characters of a long id. */
+export function shorten(id: string, head = 6, tail = 4): string {
+  return id.length <= head + tail + 1 ? id : `${id.slice(0, head)}…${id.slice(-tail)}`;
 }

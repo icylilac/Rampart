@@ -363,7 +363,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** A hash or address, linked to stellar.expert when it has a page there. */
+/** A hash or address, linked to stellar.expert when it has a page there, with a button to copy it whole. */
 function Id({ value, href, short }: { value: string; href?: string; short?: boolean }) {
   const text = short ? shorten(value, 8, 6) : value;
   return (
@@ -375,6 +375,26 @@ function Id({ value, href, short }: { value: string; href?: string; short?: bool
       ) : (
         <code>{text}</code>
       )}
+      <CopyButton value={value} />
     </span>
+  );
+}
+
+function CopyButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const copy = () =>
+    void navigator.clipboard?.writeText(value).then(
+      () => setCopied(true),
+      () => undefined,
+    );
+  return (
+    <button type="button" className="rx-copy" onClick={copy} aria-label={`Copy ${value}`} title="Copy">
+      {copied ? <Icon name="check" /> : <Icon name="copy" />}
+    </button>
   );
 }

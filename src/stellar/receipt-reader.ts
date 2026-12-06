@@ -140,6 +140,43 @@ async function inBatches<T>(items: T[], size: number, run: (item: T) => Promise<
   for (let i = 0; i < items.length; i += size) await Promise.all(items.slice(i, i + size).map(run));
 }
 
+/**
+ * Leads from a Rampart server's GET /v1/receipts: the receipts it recorded for
+ * a wallet, from its database. Covers what the event indexes miss, but it's
+ * the service's own word, so the reader checks each one in the contract.
+ */
+export function rampartLeadSource(opts: { apiUrl: string; contractId: string; fetch?: FetchLike }): LeadSource {
+  const fetch: FetchLike = opts.fetch ?? ((url, init) => globalThis.fetch(url, init));
+  const base = opts.apiUrl.replace(/\/+$/, "");
+  return async (wallet) => {
+    const report: SourceReport = { source: "rampart", ok: false, events: 0 };
+    try {
+      let res;
+      try {
+        res = await fetch(`${base}/v1/receipts?wallet=${encodeURIComponent(wallet)}&limit=100`);
+      } catch (e) {
+        throw new ReceiptReadError("Rampart API", `can't reach ${base} (${(e as Error).message})`);
+      }
+      if (!res.ok) throw new ReceiptReadError("Rampart API", `returned HTTP ${res.status}`);
+      const body = (await res.json()) as {
+        has_more?: boolean;
+        data?: { contract_id: string; receipt_id: string; receipt_tx_hash: string | null; refunded_at: string | null }[];
+      };
+      // Another deployment's contract isn't the one being read.
+      const rows = (body.data ?? []).filter((r) => r.contract_id === opts.contractId && /^[0-9a-f]{64}$/.test(r.receipt_id));
+      const leads = rows.map((r) => ({
+        receiptId: r.receipt_id,
+        source: "rampart" as const,
+        recordTxHash: r.receipt_tx_hash && /^[0-9a-f]{64}$/.test(r.receipt_tx_hash) ? r.receipt_tx_hash : null,
+        refundedAt: r.refunded_at ? new Date(r.refunded_at) : null,
+      }));
+      return { leads, report: { ...report, ok: true, events: leads.length, truncated: body.has_more || undefined } };
+    } catch (e) {
+      return { leads: [], report: { ...report, error: (e as Error).message } };
+    }
+  };
+}
+
 export class ReceiptReader {
   readonly network: ReceiptNetwork;
   readonly contractId: string;

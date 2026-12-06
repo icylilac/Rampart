@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Networks, TransactionBuilder, nativeToScVal, scValToNative } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { bytes32Arg, detectQuery, receiptNetwork } from "../src/stellar/receipt-codec";
-import { type FetchLike, type LeadSource, ReceiptReader } from "../src/stellar/receipt-reader";
+import { type FetchLike, type LeadSource, ReceiptReader, rampartLeadSource } from "../src/stellar/receipt-reader";
 
 const fixture = <T = any>(name: string): T => JSON.parse(readFileSync(join(__dirname, "fixtures/receipts", name), "utf8"));
 
@@ -142,6 +142,31 @@ describe("ReceiptReader", () => {
         { receiptId: "22".repeat(32), sources: ["rampart"], reason: "The contract has no receipt with this id." },
       ]),
     );
+  });
+
+  it("takes leads from a Rampart server's GET /v1/receipts, for this contract only", async () => {
+    const asked: string[] = [];
+    const api: FetchLike = async (url) => {
+      asked.push(url);
+      return json(200, {
+        object: "list",
+        has_more: false,
+        data: [
+          { contract_id: CONTRACT, receipt_id: RECEIPT_ID, receipt_tx_hash: RECORD_TX, refunded_at: null },
+          // Another deployment's receipt: not this contract's to check.
+          { contract_id: "CCCIDUCFQMTMAGESMPTB3MFW4TURS62ORSZNICFOE6MNQZO3MI7F6QRJ", receipt_id: "33".repeat(32), receipt_tx_hash: null, refunded_at: null },
+        ],
+      });
+    };
+    const source = rampartLeadSource({ apiUrl: "https://api.example/", contractId: CONTRACT, fetch: api });
+    const { reader: r } = reader({ expert: "missing" }, [source]);
+    const res = await r.walletReceipts(WALLET);
+    expect(asked).toEqual([`https://api.example/v1/receipts?wallet=${WALLET}&limit=100`]);
+    expect(res.receipts.map((f) => [f.receiptId, f.foundBy, f.recordTxHash])).toEqual([[RECEIPT_ID, ["rampart"], RECORD_TX]]);
+    expect(res.sources[2]).toEqual({ source: "rampart", ok: true, events: 1 });
+
+    const down = rampartLeadSource({ apiUrl: "https://api.example", contractId: CONTRACT, fetch: async () => json(429, {}) });
+    expect(await down(WALLET)).toEqual({ leads: [], report: { source: "rampart", ok: false, events: 0, error: "Rampart API: returned HTTP 429" } });
   });
 
   it("confirms the delivery on Horizon", async () => {

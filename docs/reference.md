@@ -426,6 +426,7 @@ signatures, so the API key never leaves the project's server.
 | `POST` | `/v1/sponsorships/:id/submit` | Submit the onboarding signed by the wallet and the sponsor; checked again first | ✅ |
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
 | `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
+| `GET` | `/v1/receipts?wallet=G…` | Public, no key: a wallet's recorded on-chain receipts, for the [receipts explorer](#receipts-explorer) (CORS enabled) | ✅ |
 | `POST` | `/webhooks/stripe` · `/webhooks/moonpay` | Inbound provider webhooks (verified, deduplicated) | ✅ |
 
 `next_action` tells the project what the user or wallet has to do next:
@@ -584,23 +585,96 @@ sequenceDiagram
   session) is saved as `receipt_error` and not retried.
 - **What projects see:** sessions and `ramp_session.updated` webhooks carry
   `receipt: {contract_id, receipt_id, status, tx_hash, recorded_at, refunded_at}`.
-- **Checking one:** `pnpm run receipt:check <contract> <session-id>` reads the
-  receipt straight from the contract and confirms its transaction on Horizon.
-  It needs no key and no `.env`.
+- **Checking one:** the [receipts explorer](#receipts-explorer) at
+  [`/receipts`](https://rampartpay.xyz/receipts) on the site, or
+  `pnpm run receipt:check <contract> <session id | tx hash | receipt id | wallet>`,
+  read the receipt straight from the contract and confirm its transaction on
+  Horizon. Neither needs a key or an account.
 
 Turn it on with `RECEIPTS_CONTRACT_ID` and `RECEIPTS_ATTESTER_SECRET`; it's off
 when they're unset. Testnet deployment: [`CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT`](https://stellar.expert/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT).
 
 ```text
 $ pnpm run receipt:check CDJK4Y5O…WKUYT 44a12070-a5d7-4fa3-9a10-af8dc923c1fc
+Receipt:      21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0
 Status:       DELIVERED
 Wallet:       GDMKEHJKZSDTINH5DUYMULJIFRECVA7CJYWXGHWFTP2KYOKTL23TSPYG
 Direction:    ON via STRIPE
-Amount:       25.5 of asset contract CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+Amount:       25.5 XLM
 Delivery tx:  6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975
 Recorded:     2026-10-19T08:49:32.000Z by GACZV7NOIP7KGN3QPAVC3NOTML6K4T7QKUCNY4QQOAVEXZDYCMJUDOBY
-✓ Delivery transaction succeeded in ledger 5275234.
+✓ Delivery transaction succeeded in ledger 5275234 at 2026-10-19T08:49:17.000Z.
 ```
+
+### Receipts explorer
+
+The site's `/receipts` page looks receipts up for anyone, with a shareable
+address (`/receipts?q=<search>`). The browser does the reading, so the page
+doesn't ask anyone to trust Rampart: it calls Soroban RPC's
+`simulateTransaction` with read-only `get` and `receipt_for_tx` calls, and
+Horizon for the delivery transaction. The code is shared with
+`receipt:check` ([`src/stellar/receipt-codec.ts`](../src/stellar/receipt-codec.ts)
+for encoding and decoding, [`receipt-reader.ts`](../src/stellar/receipt-reader.ts)
+for the reads, over plain `fetch`).
+
+What you can search by is worked out from its format:
+
+| Search | Format | How it's found |
+|---|---|---|
+| Session id | UUID | `get(SHA-256(session id))` |
+| Delivery transaction | 64 hex characters (or `0x…`) | `receipt_for_tx(tx_hash)`, then `get` |
+| Receipt id | 64 hex characters | `get(receipt_id)`, when no receipt uses it as a delivery tx |
+| Wallet | `G…` account | leads from the sources below, each read again with `get` |
+
+A contract can't be asked for "every receipt of this wallet", so wallet
+searches gather leads and the contract decides. Only receipts `get` returns
+for that wallet are listed; any lead it contradicts is shown as such.
+
+| Source | Covers | Where |
+|---|---|---|
+| Soroban RPC `getEvents` | The contract's `receipt recorded` / `refunded` events, filtered by contract and topic. RPC nodes keep a limited window (SDF's: 120,960 ledgers, about 7 days) | Browser and CLI |
+| `GET /v1/receipts?wallet=` on the Rampart API | Receipts the service recorded, from its database | Browser and CLI (`leadSources`) |
+| stellar.expert's event index | The contract's whole event history | CLI only: its API refuses requests from other sites' pages |
+
+A receipt shows its status and direction, provider, wallet, asset (the Stellar
+Asset Contract address, named USDC or XLM when it's one of the network's), the
+amount (stroops, shown as a decimal), the delivery transaction and Horizon's
+check of it (succeeded, ledger, time), when it was recorded and by which
+attester, and the receipt id and contract, each linked to stellar.expert. The
+contract stores no refund time, so "refunded at" comes from the refund event
+when a source has it. The network and contract come from the site's build
+settings: `VITE_STELLAR_NETWORK` (`TESTNET` or `PUBLIC`),
+`VITE_RECEIPTS_CONTRACT_ID`, and optionally `VITE_SOROBAN_RPC_URL` and
+`VITE_HORIZON_URL`. The dashboard links each ramp that has a receipt to it.
+
+`GET /v1/receipts?wallet=G…[&limit=1..100]` needs no key and is rate-limited
+per IP like the other routes. It lists live sessions whose receipt is recorded,
+newest first, with only what the chain already shows or what points at it:
+
+```json
+{
+  "object": "list",
+  "network": "TESTNET",
+  "contract_id": "CDJK4Y5O…WKUYT",
+  "data": [
+    {
+      "object": "receipt",
+      "contract_id": "CDJK4Y5O…WKUYT",
+      "receipt_id": "21f8bf4d…7d046f0",
+      "wallet_address": "GDMKEHJK…TSPYG",
+      "tx_hash": "6f4ff6af…72304975",
+      "receipt_tx_hash": "d7ee4c84…9b82381b",
+      "status": "DELIVERED",
+      "recorded_at": "2026-10-19T08:49:32.000Z",
+      "refunded_at": null
+    }
+  ],
+  "has_more": false
+}
+```
+
+No session ids, projects, references or fiat amounts. With receipts turned off
+it returns an empty list and `contract_id: null`.
 
 ## Data model
 
@@ -695,6 +769,7 @@ erDiagram
 - **Signed URLs.** MoonPay widget URLs are signed server-side, so wallet addresses and amounts can't be tampered with.
 - **Sponsor keys stay with the project.** Rampart stores only the sponsor's public key. It prepares the onboarding, and checks it again operation by operation before submitting anything the sponsor signed; the SDK's `signSponsoredOnboarding` checks it before signing, so neither side has to trust the other. Sponsorship is testnet only and capped per wallet, per IP, per project per day and per transaction fee.
 - **Receipts contract.** The attester key can only write receipts (no funds, no transfers). The admin adds and removes attesters, and changing the admin needs both the old and the new account's signature.
+- **Public receipt lookups.** `GET /v1/receipts` returns only what is on-chain anyway (receipt id, delivery and recording transactions, status, times) for live sessions, never session ids, projects or amounts in fiat, and is rate-limited per IP. The explorer treats it as a lead and reads every receipt from the contract itself.
 
 ## Getting started
 
@@ -783,7 +858,7 @@ Postgres database, both on free plans:
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |
 | `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes and an indicative price |
-| `pnpm run receipt:check <C…> <session-id> [TESTNET\|PUBLIC]` | Read a session's on-chain receipt and confirm its delivery transaction (no key needed) |
+| `pnpm run receipt:check <C…> <session id \| tx hash \| receipt id \| wallet> [TESTNET\|PUBLIC]` | Read on-chain receipts and confirm their delivery transactions (no key needed); a wallet lists its receipts from the contract's events |
 | `cd contracts && cargo test` | Contract tests (`stellar contract build` for the WASM) |
 
 Example on testnet:
@@ -847,7 +922,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 │   ├── setup.sh                # first-time setup
 │   ├── preflight.ts            # wallet readiness CLI
 │   ├── check-anchor.ts         # anchor capability CLI
-│   └── check-receipt.ts        # read a receipt from the contract (no key)
+│   └── check-receipt.ts        # look receipts up in the contract (no key)
 ├── test/                       # sandbox unit tests, API and SDK end-to-end tests
 └── src/
     ├── main.ts · app.ts        # HTTP server and routes
@@ -879,7 +954,9 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     │   ├── horizon.ts          # minimal Horizon client
     │   ├── preflight.ts        # account, reserves, trustline checks
     │   ├── verify.ts           # on-chain delivery verification
-    │   └── receipts.ts         # Soroban client for the receipts contract
+    │   ├── receipts.ts         # Soroban client for the receipts contract
+    │   ├── receipt-codec.ts    # receipt ids, amounts, assets, XDR decoding (also runs in the browser)
+    │   └── receipt-reader.ts   # fetch-only reads: get, receipt_for_tx, events, Horizon (CLI and explorer)
     └── lib/                    # crypto (AES-GCM, HMAC), errors, db
 ```
 
@@ -908,6 +985,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] Docker image and docker-compose for self-hosting
 - [x] Unit, integration and SDK end-to-end tests; CI
 - [x] `ramp-receipts` Soroban contract: on-chain receipts of verified deliveries (testnet)
+- [x] Public receipts explorer on the site: lookups by wallet, session, transaction or receipt id, read from the chain in the browser
 - [ ] React component on top of the browser runner
 - [ ] Sponsored reserves and fee bumps for unfunded wallets
 

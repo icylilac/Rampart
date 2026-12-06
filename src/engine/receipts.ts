@@ -1,5 +1,7 @@
 import type { RampSession } from "@prisma/client";
+import { config } from "../config";
 import { db } from "../lib/db";
+import { receiptIdHex } from "../stellar/receipt-codec";
 import { ReceiptContractError, type ReceiptsClient, receiptsClient } from "../stellar/receipts";
 import type { OnchainCheck } from "../stellar/verify";
 import { enqueueSessionEvent } from "./outbound";
@@ -55,6 +57,39 @@ export async function recordReceipt(client: ReceiptsClient, s: RampSession): Pro
   });
   await enqueueSessionEvent(updated);
   return updated;
+}
+
+/**
+ * A wallet's on-chain receipts, for the public receipts explorer: only live
+ * sessions whose receipt the contract has, and only what the contract holds
+ * or what points at it (no session id, project, amounts in fiat or
+ * references). The explorer reads every one again from the contract, so this
+ * list is a lead, never the proof.
+ */
+export async function listWalletReceipts(wallet: string, limit: number) {
+  const contractId = config().RECEIPTS_CONTRACT_ID ?? null;
+  if (!contractId) return { contractId, rows: [], hasMore: false };
+  const rows = await db().rampSession.findMany({
+    where: { walletAddress: wallet, livemode: true, receiptRecordedAt: { not: null } },
+    orderBy: [{ receiptRecordedAt: "desc" }, { id: "asc" }],
+    take: limit + 1,
+    select: { id: true, stellarTxHash: true, receiptTxHash: true, receiptRecordedAt: true, receiptRefundedAt: true },
+  });
+  return {
+    contractId,
+    hasMore: rows.length > limit,
+    rows: rows.slice(0, limit).map((s) => ({
+      object: "receipt" as const,
+      contract_id: contractId,
+      receipt_id: receiptIdHex(s.id),
+      wallet_address: wallet,
+      tx_hash: s.stellarTxHash,
+      receipt_tx_hash: s.receiptTxHash,
+      status: s.receiptRefundedAt ? ("REFUNDED" as const) : ("DELIVERED" as const),
+      recorded_at: s.receiptRecordedAt!.toISOString(),
+      refunded_at: s.receiptRefundedAt?.toISOString() ?? null,
+    })),
+  };
 }
 
 /** Marks a recorded receipt refunded once its session is REFUNDED. */

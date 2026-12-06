@@ -1,5 +1,6 @@
 import rateLimit from "@fastify/rate-limit";
 import type { Provider } from "@prisma/client";
+import { StrKey } from "@stellar/stellar-sdk";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import { config } from "./config";
@@ -19,6 +20,7 @@ import { requireApiKey, requireClientSecret } from "./http/auth";
 import { dashboardRoutes } from "./http/dashboard";
 import { sandboxCheckoutPage } from "./http/sandbox-page";
 import { reconcileOnce } from "./engine/reconciler";
+import { listWalletReceipts } from "./engine/receipts";
 import { safeEqual } from "./lib/crypto";
 import { ApiError, badRequest } from "./lib/errors";
 import { allProviders, provider as providerFor, sandbox } from "./providers/registry";
@@ -150,17 +152,26 @@ const selectQuoteBody = z
   })
   .strict();
 
+/** GET /v1/receipts: one wallet's on-chain receipts. Public, so a Stellar account and nothing else. */
+const receiptsQuery = z
+  .object({
+    wallet: z.string().trim().refine((v) => StrKey.isValidEd25519PublicKey(v), "Must be a Stellar account (G...)."),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
 const signedXdrBody = z.object({ signed_xdr: z.string().min(1) }).strict();
 const idParams = z.object({ id: z.string().uuid() });
 
 // ------------------------------------------------------------------ server
 
 /**
- * Routes a browser calls directly: a session's client secret (/v1/client) and
- * the dashboard (/v1/auth, /v1/dashboard, /v1/account). They take bearer tokens, never
- * cookies, so any origin may call them.
+ * Routes a browser calls directly: a session's client secret (/v1/client),
+ * the dashboard (/v1/auth, /v1/dashboard, /v1/account) and the public receipts
+ * explorer (/v1/receipts). They take bearer tokens or nothing, never cookies,
+ * so any origin may call them.
  */
-const BROWSER_ROUTES = ["/v1/client/", "/v1/auth/", "/v1/dashboard/", "/v1/account/"];
+const BROWSER_ROUTES = ["/v1/client/", "/v1/auth/", "/v1/dashboard/", "/v1/account/", "/v1/receipts"];
 const isBrowserRoute = (url: string) => BROWSER_ROUTES.some((p) => url.startsWith(p));
 
 function cors(reply: FastifyReply) {
@@ -268,6 +279,15 @@ export function buildServer(): FastifyInstance {
         scenarios: SCENARIOS.map((id) => ({ id, description: SCENARIO_DESCRIPTIONS[id] })),
       },
     }));
+
+    // A wallet's on-chain receipts, for the receipts explorer. No key: receipts
+    // are public on-chain anyway, and the explorer checks each one there. The
+    // general per-IP rate limit applies.
+    app.get("/v1/receipts", async (request) => {
+      const q = receiptsQuery.parse(request.query);
+      const { contractId, rows, hasMore } = await listWalletReceipts(q.wallet, q.limit);
+      return { object: "list", network: config().STELLAR_NETWORK, contract_id: contractId, data: rows, has_more: hasMore };
+    });
 
     // ---------------------------------------------------------------- project API (API key)
     app.post("/v1/preflight", async (request) => {

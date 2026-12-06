@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { AccountPage } from "./components/Account";
 import { ForgotPasswordPage, LoginPage, OAuthCallbackPage, ResetPasswordPage, SignupPage } from "./components/Auth";
 import { CodeTabs } from "./components/CodeTabs";
 import { DashboardPage } from "./components/Dashboard";
 import { Icon } from "./components/Icon";
 import { RampVisual } from "./components/RampVisual";
-import { ReceiptsPage } from "./components/Receipts";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
 import { getToken } from "./lib/api";
@@ -13,6 +12,9 @@ import { NETWORK_NAME, receiptsPath } from "./lib/network";
 import { Link, navigate, safeNext, useLocation } from "./lib/router";
 
 const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
+
+// The explorer brings the Stellar SDK; only its own page loads it.
+const ReceiptsPage = lazy(() => import("./components/Receipts").then((m) => ({ default: m.ReceiptsPage })));
 const NAV = [
   ["Reliability", "#problems"],
   ["Lifecycle", "#how"],
@@ -69,7 +71,12 @@ export function App() {
   if (path === "/auth/reset") return <ResetPasswordPage />;
   if (path === "/dashboard") return <DashboardPage />;
   if (path === "/account") return <AccountPage />;
-  if (path === "/receipts") return <ReceiptsPage />;
+  if (path === "/receipts")
+    return (
+      <Suspense fallback={<div className="page muted">Loading the receipts explorer…</div>}>
+        <ReceiptsPage />
+      </Suspense>
+    );
   return <Home signedIn={signedIn} />;
 }
 

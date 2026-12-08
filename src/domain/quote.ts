@@ -161,3 +161,34 @@ export const mulUnits = (a: bigint, b: bigint) => (a * b) / ONE;
 
 /** a ÷ b, both in units, rounded down. */
 export const divUnits = (a: bigint, b: bigint) => (a * ONE) / b;
+
+// ------------------------------------------------------------------ comparing two copies of a quote
+
+/** A price as written, with trailing zeros dropped, so "1.0200" and "1.02" compare equal. Prices may carry more than 7 decimals. */
+function samePrice(a: string | null, b: string | null): boolean {
+  const trim = (v: string | null) => (v === null ? null : /^\d+(\.\d+)?$/.test(v) ? v.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : v);
+  return trim(a) === trim(b);
+}
+
+const sameInstant = (a: string | null, b: string | null) => (a === null || b === null ? a === b : Date.parse(a) === Date.parse(b));
+
+/**
+ * The fields where two copies of the same quote disagree: the provider's id,
+ * the assets, the amounts (exactly), the prices, the fee and the expiry.
+ * Empty when they agree. Used to check a firm quote against the anchor's own
+ * record of it before its id is passed on.
+ */
+export function quoteDifferences(a: NormalizedQuote, b: NormalizedQuote): string[] {
+  const out: string[] = [];
+  if (a.provider_quote_id !== b.provider_quote_id) out.push("provider_quote_id");
+  if (a.type !== b.type) out.push("type");
+  if (a.sell_asset !== b.sell_asset) out.push("sell_asset");
+  if (a.buy_asset !== b.buy_asset) out.push("buy_asset");
+  if (!sameAmount(a.sell_amount, b.sell_amount)) out.push("sell_amount");
+  if (!sameAmount(a.buy_amount, b.buy_amount)) out.push("buy_amount");
+  if (!samePrice(a.price, b.price)) out.push("price");
+  if (!samePrice(a.total_price, b.total_price)) out.push("total_price");
+  if ((a.fee === null) !== (b.fee === null) || (a.fee && b.fee && (a.fee.asset !== b.fee.asset || !sameAmount(a.fee.total, b.fee.total)))) out.push("fee");
+  if (!sameInstant(a.expires_at, b.expires_at)) out.push("expires_at");
+  return out;
+}

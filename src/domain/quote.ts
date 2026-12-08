@@ -91,6 +91,25 @@ export type NormalizedQuote = {
   raw: unknown;
 };
 
+/**
+ * A trade a provider quotes: a Stellar asset Rampart ramps against a fiat
+ * currency, in one direction. `quote_id_supported` says whether a quote
+ * selected for it can be carried into the provider's flow (for anchors, as
+ * SEP-24's quote_id); `note` says why not when it can't.
+ */
+export type QuotePair = {
+  provider: QuoteProvider;
+  anchor_domain: string | null;
+  direction: "ON" | "OFF";
+  /** The Stellar asset's code, as sessions take it (USDC, XLM). */
+  asset: string;
+  fiat_currency: string;
+  sell_asset: AssetId;
+  buy_asset: AssetId;
+  quote_id_supported: boolean;
+  note: string | null;
+};
+
 /** ON when fiat is sold for a Stellar asset, OFF when a Stellar asset is sold for fiat; null otherwise. */
 export function directionOf(sellAsset: AssetId, buyAsset: AssetId): "ON" | "OFF" | null {
   const sell = parseAssetId(sellAsset);

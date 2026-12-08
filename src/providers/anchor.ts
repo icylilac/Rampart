@@ -11,11 +11,11 @@ import {
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
-import { quoteDifferences, type NormalizedQuote } from "../domain/quote";
+import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
-import { networkPassphrase, toSdkAsset, type AssetRef } from "../stellar/network";
+import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
   Capabilities,
   CreateInput,
@@ -140,6 +140,34 @@ export class AnchorProvider implements RampProvider {
     }
     const priceReq = { sell_asset: req.sellAsset, buy_asset: req.buyAsset, sell_amount: req.sellAmount, buy_amount: req.buyAmount, context: "sep6" as const };
     return fromSep38Price(await client.price(priceReq), priceReq, anchor.domain);
+  }
+
+  /**
+   * The pairs this anchor quotes that Rampart can ramp: each Stellar asset
+   * sessions take (USDC, XLM) that its SEP-38 /info lists, against each fiat
+   * currency it lists, both ways; with whether a quote for the pair can go
+   * into SEP-24 as quote_id, read from its SEP-24 /info.
+   */
+  async quotePairs(domain: string): Promise<QuotePair[]> {
+    const anchor = await this.discover(domain);
+    const info = await this.quoteClient(anchor).info();
+    const sep24 = await this.sep24Info(anchor);
+    const listed = new Set(info.assets.map((a) => a.asset));
+    const fiat = info.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code);
+    const pairs: QuotePair[] = [];
+    for (const code of ["USDC", "XLM"]) {
+      const crypto = stellarAssetId(resolveAsset(code));
+      if (!listed.has(crypto)) continue;
+      for (const currency of fiat) {
+        for (const direction of ["ON", "OFF"] as const) {
+          const kind = direction === "ON" ? "deposit" : "withdraw";
+          const [sell_asset, buy_asset] = direction === "ON" ? [fiatAssetId(currency), crypto] : [crypto, fiatAssetId(currency)];
+          const note = sep24 ? sep24QuoteRefusal(sep24, anchor.domain, kind, code) : `Could not read ${anchor.domain}'s SEP-24 /info.`;
+          pairs.push({ provider: "ANCHOR", anchor_domain: anchor.domain, direction, asset: code, fiat_currency: currency, sell_asset, buy_asset, quote_id_supported: note === null, note });
+        }
+      }
+    }
+    return pairs;
   }
 
   /**

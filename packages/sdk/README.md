@@ -112,6 +112,16 @@ shape: `provider`, `type` (`indicative` or `firm`), `sell_asset` and
 `price`, `total_price`, `fee`, and for firm quotes `expires_at` and
 `provider_quote_id`. Fields a provider doesn't supply are `null`.
 
+Before creating a session, `quotes.pairs()` says what can be quoted and
+whether a quote for each pair reaches the provider's flow:
+
+```ts
+const { data: pairs } = await ramp.quotes.pairs();   // or { anchor_domain: "testanchor.stellar.org" }
+pairs.find((p) => p.direction === "ON" && p.asset === "USDC" && p.fiat_currency === "USD");
+// { provider: "ANCHOR", anchor_domain: "testanchor.stellar.org", sell_asset: "iso4217:USD",
+//   buy_asset: "stellar:USDC:G...", quote_id_supported: true, note: null, ... }
+```
+
 ```ts
 import { pickQuote, quoteProblems, selectBestQuote } from "@rampart/sdk";
 
@@ -138,8 +148,9 @@ doesn't fit the session (`quote_provider_mismatch`, `quote_asset_mismatch`,
 you ask.
 
 When the wallet signs in to the anchor, Rampart gets a firm quote for the
-selected one and passes its `quote_id` into the SEP-24 flow, if the anchor
-takes it. The session says what happened:
+selected one, reads it back from the anchor to confirm it, and passes its
+`quote_id` into the SEP-24 flow, if the anchor takes it. The session says
+what happened:
 
 ```ts
 const authed = await ramp.sessions.submitAnchorAuth(session.id, signedChallenge);

@@ -154,13 +154,10 @@ export class AnchorProvider implements RampProvider {
     req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
   ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
     if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
-    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
-    const info = res?.ok ? ((await res.json().catch(() => null)) as Record<string, Record<string, Sep24AssetInfo>> | null) : null;
+    const info = await this.sep24Info(anchor);
     if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-24 /info.` };
-    const code = sep24Code(req.assetCode);
-    const entry = info[req.kind]?.[code];
-    if (!entry?.enabled) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info doesn't offer ${code} for ${req.kind}.` };
-    if (entry.quotes_supported === false) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info says ${code} ${req.kind}s don't take quotes.` };
+    const refusal = sep24QuoteRefusal(info, anchor.domain, req.kind, req.assetCode);
+    if (refusal) return { supported: false, reason: refusal };
     const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
     try {
       if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
@@ -170,6 +167,12 @@ export class AnchorProvider implements RampProvider {
       return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
     }
     return { supported: true, client };
+  }
+
+  /** The anchor's SEP-24 /info, or null when it can't be read. */
+  async sep24Info(anchor: AnchorInfo): Promise<Sep24Info | null> {
+    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
+    return res?.ok ? ((await res.json().catch(() => null)) as Sep24Info | null) : null;
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -466,6 +469,21 @@ type Sep24AssetInfo = { enabled?: boolean; min_amount?: number; max_amount?: num
 
 /** SEP-24 calls XLM "native". */
 const sep24Code = (code: string) => (code === "XLM" ? "native" : code);
+
+type Sep24Info = Partial<Record<"deposit" | "withdraw", Record<string, Sep24AssetInfo>>>;
+
+/**
+ * Why the anchor's SEP-24 /info rules out a quote_id for this asset and
+ * direction, or null when it doesn't: the asset must be enabled for it, and
+ * an asset marked `quotes_supported: false` is taken at its word.
+ */
+export function sep24QuoteRefusal(info: Sep24Info, domain: string, kind: "deposit" | "withdraw", assetCode: string): string | null {
+  const code = sep24Code(assetCode);
+  const entry = info[kind]?.[code];
+  if (!entry?.enabled) return `${domain}'s SEP-24 /info doesn't offer ${code} for ${kind}.`;
+  if (entry.quotes_supported === false) return `${domain}'s SEP-24 /info says ${code} ${kind}s don't take quotes.`;
+  return null;
+}
 
 function toMemo(value?: string, type?: string): Memo | null {
   if (!value) return null;

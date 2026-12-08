@@ -438,6 +438,7 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     const sent = anchor.state.interactiveRequests[before];
     expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
     expect(sent).toMatchObject({ asset_code: "USDC", amount: "10", source_asset: "iso4217:USD" });
+    expect(anchor.state.quoteReads.at(-1)).toBe(sent.quote_id);
 
     expect(res.json().quote).toMatchObject({ quote_id: q.id, type: "firm", status: "USED", sep24_quote_id: sent.quote_id, note: null });
     const bound = (await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/quote`, headers: auth(f.liveKey) })).json();
@@ -471,6 +472,34 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
       expect(res.json().quote.note).toMatch(/refused.*fiat_amount is 10; the quote has 12/);
     } finally {
       anchor.state.quote = null;
+    }
+  });
+
+  it("passes no quote_id when the anchor's own copy of the firm quote differs", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.readBack = (_id, issued) => ({ status: 200, body: { ...issued, buy_amount: "8.5" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote).toMatchObject({ sep24_quote_id: null, type: "indicative", status: "USED" });
+      expect(res.json().quote.note).toMatch(/copy of its firm quote differs in buy_amount/);
+    } finally {
+      anchor.state.readBack = null;
+    }
+  });
+
+  it("passes no quote_id when the anchor can't find the firm quote it just gave", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.readBack = () => ({ status: 404, body: { error: "quote not found" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/couldn't confirm its firm quote.*quote not found/);
+    } finally {
+      anchor.state.readBack = null;
     }
   });
 

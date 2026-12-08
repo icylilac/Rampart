@@ -448,6 +448,21 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     expect(bound.expires_at).not.toBeNull();
   });
 
+  it("passes the quote_id to an interactive withdraw, with the fiat it pays out as destination_asset", async () => {
+    const { wallet, session, q } = await depositWithQuote({ direction: "OFF", fiat_amount: undefined, crypto_amount: 5 });
+    expect(q).toMatchObject({ direction: "OFF", sell_asset: USDC, buy_asset: "iso4217:USD", sell_amount: "5" });
+    const before = anchor.state.interactiveRequests.length;
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(200);
+
+    expect(anchor.state.quoteRequests.at(-1)).toEqual({ sell_asset: USDC, buy_asset: "iso4217:USD", sell_amount: "5", context: "sep24" });
+    const sent = anchor.state.interactiveRequests[before];
+    expect(sent).toMatchObject({ asset_code: "USDC", amount: "5", destination_asset: "iso4217:USD" });
+    expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
+    expect(sent.source_asset).toBeUndefined();
+    expect(res.json().quote).toMatchObject({ type: "firm", status: "USED", sep24_quote_id: sent.quote_id });
+  });
+
   it("passes no quote_id, and says why, when the anchor's SEP-24 asset doesn't take quotes", async () => {
     const { wallet, session } = await depositWithQuote();
     const info = anchor.state.sep24Info;

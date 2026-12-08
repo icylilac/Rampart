@@ -3,9 +3,11 @@ import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../src/app";
+import { signQuote } from "../src/engine/quotes";
 import { encrypt } from "../src/lib/crypto";
 import { db } from "../src/lib/db";
 import { newApiKey } from "../src/lib/keys";
+import { fromSep38Quote, parseSep38Quote } from "../src/providers/sep38";
 import { usdc } from "../src/stellar/network";
 import { ANCHOR_DOMAIN, fakeAnchor } from "./fake-anchor";
 
@@ -514,6 +516,60 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
       expect(res.json().quote.note).toMatch(/KYC required/);
     } finally {
       anchor.state.quote = null;
+    }
+  });
+
+  /** A live deposit with a firm testanchor quote bound to it, as if Rampart had been given one already. */
+  async function depositWithFirmQuote(id: string) {
+    const wallet = Keypair.random();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/sessions",
+      headers: auth(f.liveKey),
+      payload: { direction: "ON", provider: "ANCHOR", anchor_domain: ANCHOR_DOMAIN, wallet_address: wallet.publicKey(), asset: "USDC", fiat_currency: "USD", fiat_amount: 10, skip_preflight: true },
+    });
+    const session = res.json() as { id: string; next_action: { xdr: string; network_passphrase: string } };
+    const raw = {
+      id,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      price: "1.02",
+      total_price: "1.1333333",
+      sell_asset: "iso4217:USD",
+      sell_amount: "10",
+      buy_asset: USDC,
+      buy_amount: "8.8235",
+      fee: { total: "1.00", asset: "iso4217:USD" },
+    };
+    anchor.state.issued.set(id, raw);
+    const signed = signQuote(fromSep38Quote(parseSep38Quote(raw), ANCHOR_DOMAIN), { projectId: f.project.id, livemode: true, sessionId: session.id }, new Date());
+    const bound = await select(f.liveKey, session.id, signed);
+    expect(bound.status).toBe(200);
+    expect(bound.body).toMatchObject({ type: "firm", provider_quote_id: id });
+    return { wallet, session };
+  }
+
+  it("passes a bound firm quote's id once the anchor confirms it, without asking for another", async () => {
+    const { wallet, session } = await depositWithFirmQuote("bound-firm-ok");
+    const [interactive, firmRequests] = [anchor.state.interactiveRequests.length, anchor.state.quoteRequests.length];
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(200);
+    expect(anchor.state.quoteRequests.length).toBe(firmRequests);
+    expect(anchor.state.quoteReads.at(-1)).toBe("bound-firm-ok");
+    expect(anchor.state.interactiveRequests[interactive]).toMatchObject({ quote_id: "bound-firm-ok", amount: "10", source_asset: "iso4217:USD" });
+    expect(res.json().quote).toMatchObject({ type: "firm", status: "USED", sep24_quote_id: "bound-firm-ok", note: null });
+  });
+
+  it("passes no quote_id when the anchor's copy of a bound firm quote no longer fits the session", async () => {
+    const { wallet, session } = await depositWithFirmQuote("bound-firm-moved");
+    anchor.state.readBack = (_id, issued) => ({ status: 200, body: { ...issued, sell_amount: "12" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/bound firm quote was refused.*fiat_amount is 10; the quote has 12/);
+    } finally {
+      anchor.state.readBack = null;
     }
   });
 

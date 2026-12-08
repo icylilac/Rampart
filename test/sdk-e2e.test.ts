@@ -2,7 +2,7 @@ import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { RampRunner } from "../packages/sdk/src/browser";
-import { RampartError, Rampart } from "../packages/sdk/src/index";
+import { RampartError, Rampart, selectBestQuote } from "../packages/sdk/src/index";
 import { buildServer } from "../src/app";
 import { deliverDue } from "../src/engine/outbound";
 import { encrypt } from "../src/lib/crypto";
@@ -88,6 +88,33 @@ describe("SDK end to end (test mode)", () => {
 
     const events = await ramp.sessions.events(created.id);
     expect(events.status_changes.map((c) => c.to)).toEqual(["AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING", "COMPLETED"]);
+  });
+
+  it("quotes: finds a pair, gets the same firm sandbox quote twice, selects it and sees it used", async () => {
+    const pairs = await ramp.quotes.pairs();
+    const pair = pairs.data.find((p) => p.direction === "ON" && p.asset === "USDC" && p.fiat_currency === "USD")!;
+    expect(pair).toMatchObject({ provider: "SANDBOX", quote_id_supported: true });
+
+    const session = await ramp.sessions.create({
+      direction: pair.direction,
+      wallet_address: Keypair.random().publicKey(),
+      asset: pair.asset,
+      fiat_currency: pair.fiat_currency,
+      fiat_amount: "25",
+    });
+    const [a, b] = [await ramp.quotes.list({ session_id: session.id, type: "firm" }), await ramp.quotes.list({ session_id: session.id, type: "firm" })];
+    const [qa, qb] = [a.data[0], b.data[0]];
+    // Deterministic, unless the two asks straddle the sandbox's 5-minute window.
+    if (qa.expires_at === qb.expires_at) expect(qb.provider_quote_id).toBe(qa.provider_quote_id);
+    expect(qa).toMatchObject({ provider: "SANDBOX", type: "firm", sell_asset: pair.sell_asset, buy_asset: pair.buy_asset, sell_amount: "25", buy_amount: "24.25" });
+    expect(qa.fee).toMatchObject({ total: "0.75", asset: "iso4217:USD" });
+
+    const { quote, selected } = await selectBestQuote(ramp, session, { type: "firm" });
+    expect(selected).toMatchObject({ quote_id: quote.id, type: "firm", status: "SELECTED", provider_quote_id: quote.provider_quote_id, expires_at: quote.expires_at });
+
+    const advanced = await ramp.sandbox.advance(session.id);
+    expect(advanced.session.quote).toMatchObject({ quote_id: quote.id, status: "USED" });
+    expect((await ramp.sessions.quote(session.id)).status).toBe("USED");
   });
 
   it("webhooks the service sends verify with the SDK", async () => {

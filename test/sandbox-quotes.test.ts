@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { toUnits } from "../src/domain/quote";
 import { ApiError } from "../src/lib/errors";
-import { sandboxFirmExpiry, sandboxQuote, type SandboxQuoteRequest } from "../src/providers/sandbox-quotes";
+import { sandboxFirmExpiry, sandboxQuote, sandboxQuotePairs, type SandboxQuoteRequest } from "../src/providers/sandbox-quotes";
+import { resolveAsset } from "../src/stellar/network";
 
 /** The sandbox's quotes: the same answer for the same question, and SEP-38's price formulas. */
 
@@ -127,5 +128,26 @@ describe("sandbox quotes", () => {
     expect(code(on({ fiatCurrency: "GBP" }))).toBe("unsupported_quote_pair");
     expect(code(on({ sellAmount: "-1" }))).toBe("invalid_amount");
     expect(code(on({ buyAmount: "5" }))).toBe("invalid_amount");
+  });
+
+  it("lists every pair it quotes, and quotes each one it lists", () => {
+    const pairs = sandboxQuotePairs();
+    expect(pairs).toHaveLength(8);
+    expect(pairs).toContainEqual({
+      provider: "SANDBOX",
+      anchor_domain: null,
+      direction: "OFF",
+      asset: "XLM",
+      fiat_currency: "EUR",
+      sell_asset: "stellar:native",
+      buy_asset: "iso4217:EUR",
+      quote_id_supported: true,
+      note: null,
+    });
+    const now = at("2026-12-05T10:00:00Z");
+    for (const p of pairs) {
+      const q = sandboxQuote({ direction: p.direction, asset: resolveAsset(p.asset), fiatCurrency: p.fiat_currency, sellAmount: "100", type: "firm" }, now);
+      expect([q.sell_asset, q.buy_asset]).toEqual([p.sell_asset, p.buy_asset]);
+    }
   });
 });

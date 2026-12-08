@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canonicalAmount, directionOf, fiatAssetId, parseAssetId, sameAmount, stellarAssetId, toUnits } from "../src/domain/quote";
+import { canonicalAmount, directionOf, fiatAssetId, parseAssetId, quoteDifferences, sameAmount, stellarAssetId, toUnits } from "../src/domain/quote";
 import { ApiError } from "../src/lib/errors";
 import { parseStellarToml } from "../src/providers/anchor";
 import {
@@ -110,6 +110,33 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(q.sell_amount).toBe("5");
     expect(q.buy_amount).toBe("3.9216");
     expect(q.direction).toBe("ON");
+  });
+
+  it("finds no difference between a firm quote and the same quote read back, however its numbers are written", () => {
+    const raw = fixture("sep38-quote-deposit.json") as Record<string, unknown>;
+    const q = fromSep38Quote(parseSep38Quote(raw), "testanchor.stellar.org");
+    const again = fromSep38Quote(
+      parseSep38Quote({ ...raw, sell_amount: "5.00", price: "1.01999184010", expires_at: "2026-12-06T12:00:00.000Z" }),
+      "testanchor.stellar.org",
+    );
+    expect(quoteDifferences(q, again)).toEqual([]);
+  });
+
+  it("names every field where a firm quote and the anchor's copy disagree", () => {
+    const raw = fixture("sep38-quote-deposit.json") as Record<string, unknown>;
+    const q = fromSep38Quote(parseSep38Quote(raw), "testanchor.stellar.org");
+    const changed = fromSep38Quote(
+      parseSep38Quote({
+        ...raw,
+        id: "another",
+        buy_amount: "3.9",
+        total_price: "1.3",
+        fee: { total: "1.10", asset: "iso4217:USD" },
+        expires_at: "2026-12-06T11:59:00Z",
+      }),
+      "testanchor.stellar.org",
+    );
+    expect(quoteDifferences(q, changed)).toEqual(["provider_quote_id", "buy_amount", "total_price", "fee", "expires_at"]);
   });
 
   it("parses /prices", () => {

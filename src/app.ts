@@ -30,7 +30,7 @@ import { HorizonClient } from "./stellar/horizon";
 import { resolveAsset, usdc } from "./stellar/network";
 import { preflight } from "./stellar/preflight";
 import { getSponsorship, prepareSponsorship, serializeSponsorship, submitSponsorship } from "./engine/sponsorship";
-import { getSessionQuote, listQuotes, selectQuote, serializeSessionQuote, type SignedQuote } from "./engine/quotes";
+import { getSessionQuote, listQuotePairs, listQuotes, selectQuote, serializeSessionQuote, type SignedQuote } from "./engine/quotes";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -127,6 +127,8 @@ const quotesQuery = z
     type: z.enum(["indicative", "firm"]).default("indicative"),
   })
   .strict();
+
+const quotePairsQuery = z.object({ anchor_domain: z.string().trim().min(1).optional() }).strict();
 
 /** The quote exactly as GET /v1/quotes returned it; its signature decides whether it was altered. */
 const selectQuoteBody = z
@@ -408,6 +410,14 @@ export function buildServer(): FastifyInstance {
         anchorDomain: q.anchor_domain,
         type: q.type,
       });
+      return { object: "list", data, errors };
+    });
+
+    // What can be quoted: the sandbox's pairs (test keys) or each allowed anchor's, and whether a quote's id reaches the flow.
+    app.get("/v1/quotes/pairs", async (request) => {
+      const caller = await requireApiKey(request);
+      const q = quotePairsQuery.parse(request.query);
+      const { data, errors } = await listQuotePairs(caller, { anchorDomain: q.anchor_domain });
       return { object: "list", data, errors };
     });
 

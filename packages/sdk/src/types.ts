@@ -296,6 +296,33 @@ export type QuoteList = {
   errors: { provider: "ANCHOR" | "SANDBOX"; anchor_domain: string | null; code: string; message: string }[];
 };
 
+/**
+ * A trade a provider quotes, from `quotes.pairs()`: a Stellar asset against
+ * a fiat currency, in one direction. `quote_id_supported` says whether a
+ * quote selected for it reaches the provider's flow (for anchors, as
+ * SEP-24's `quote_id`); `note` says why not when it doesn't.
+ */
+export type QuotePair = {
+  object: "quote_pair";
+  provider: "ANCHOR" | "SANDBOX";
+  anchor_domain: string | null;
+  direction: Direction;
+  /** "USDC" or "XLM", as sessions take it. */
+  asset: string;
+  fiat_currency: string;
+  sell_asset: string;
+  buy_asset: string;
+  quote_id_supported: boolean;
+  note: string | null;
+};
+
+export type QuotePairList = {
+  object: "list";
+  data: QuotePair[];
+  /** Anchors that couldn't say what they quote, and why. */
+  errors: QuoteList["errors"];
+};
+
 /** A quote selected for a session and bound to it. */
 export type SessionQuote = {
   object: "session_quote";

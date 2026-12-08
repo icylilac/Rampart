@@ -306,13 +306,33 @@ quotes. SEP-38's `GET /price` only defines the `sep6` and `sep31` contexts
 (testanchor.stellar.org refuses `sep24` there), so indicative prices are
 asked with `sep6`; firm quotes use `sep24`.
 
+**What can be quoted.** `GET /v1/quotes/pairs` (optionally `anchor_domain`)
+lists the pairs a caller can get quotes for: with a test key, the sandbox's
+(USDC and XLM against USD and EUR, both ways); with a live key, each
+allow-listed anchor's, read from its SEP-38 `/info` (each Stellar asset
+sessions take that it lists, against each fiat currency it lists, both
+ways). Each pair says whether a quote selected for it can reach the flow
+(`quote_id_supported`), read from the anchor's SEP-24 `/info`, and if not
+why (`note`). For testanchor.stellar.org that is USDC and XLM against USD
+and CAD, every one taking a `quote_id`. Anchors that can't say are listed
+under `errors`.
+
+```json
+{ "object": "quote_pair", "provider": "ANCHOR", "anchor_domain": "testanchor.stellar.org",
+  "direction": "ON", "asset": "USDC", "fiat_currency": "USD",
+  "sell_asset": "iso4217:USD", "buy_asset": "stellar:USDC:GBBD...LA5",
+  "quote_id_supported": true, "note": null }
+```
+
 **Firm quotes.** An anchor gives a firm quote (SEP-38 `POST /quote`) only to
 an authenticated account, and the account here is the user's wallet, whose
 SEP-10 token Rampart only has once the wallet signs in. So live firm quotes
 aren't listed (`400 firm_quote_needs_wallet`): the project selects an
 indicative quote, and at sign-in Rampart asks the anchor for a firm one with
 the same assets and the same fixed amount, checks it against the session,
-and passes its id into the SEP-24 interactive request (`quote_id`, with
+reads it back from the anchor (SEP-38 `GET /quote/:id`) and compares the
+copies field by field (id, assets, amounts, prices, fee, expiry), and passes
+its id into the SEP-24 interactive request (`quote_id`, with
 `amount` set to the quote's `sell_amount` and `source_asset` or
 `destination_asset` set as SEP-24 requires). The session quote then becomes
 `firm`, with the anchor's id and expiry; what was selected is kept.
@@ -322,8 +342,11 @@ quote server that lists the pair, and its SEP-24 `/info` has the asset
 enabled for the direction (an asset marked `quotes_supported: false` is
 taken at its word; SEP-24 defines no such flag). When it isn't passed, the
 SEP-24 flow starts without it, and the session says why in
-`quote.note` (e.g. the anchor gave no firm quote, or the firm quote moved the
-fixed amount). The anchor's transaction then carries the `quote_id`, as
+`quote.note` (e.g. the anchor gave no firm quote, the firm quote moved the
+fixed amount, or the anchor's own copy of it differs or can't be found). A
+bound quote that is already firm is read back the same way, and checked
+against the session again, before its id is passed. For an off-ramp the
+fiat paid out goes in as `destination_asset`. The anchor's transaction then carries the `quote_id`, as
 testanchor.stellar.org's does.
 
 **The sandbox's quotes** are deterministic, so tests and demos replay
@@ -420,6 +443,7 @@ signatures, so the API key never leaves the project's server.
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
 | `GET` | `/v1/quotes` | Normalized, signed [quotes](#quotes-sep-38) for a trade or a session: SEP-38 anchors (live) or the sandbox (test) | ✅ |
+| `GET` | `/v1/quotes/pairs` | The pairs that can be quoted (sandbox or each allowed anchor), and whether a quote for each reaches the flow as `quote_id` | ✅ |
 | `POST` | `/v1/sessions/:id/quote` | Select a quote for the session: checked, then bound to it | ✅ |
 | `GET` | `/v1/sessions/:id/quote` | The session's bound quote, and the `quote_id` its anchor got | ✅ |
 | `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
@@ -538,7 +562,7 @@ as `sandbox.simulating`.
 [`@rampart/sdk`](../packages/sdk/README.md) (in `packages/sdk`, no runtime dependencies):
 
 - **Server** (`@rampart/sdk`): typed client for every endpoint above, retries for safe requests, `listAll()` pagination, `Rampart.webhooks.constructEvent()`, and sandbox helpers.
-- **Quotes** (`@rampart/sdk`): `ramp.quotes.list()`, `ramp.sessions.selectQuote()` and `ramp.sessions.quote()`, plus `quoteProblems()` (would Rampart refuse it for this session?), `pickQuote()` and `selectBestQuote()`.
+- **Quotes** (`@rampart/sdk`): `ramp.quotes.list()`, `ramp.quotes.pairs()`, `ramp.sessions.selectQuote()` and `ramp.sessions.quote()`, plus `quoteProblems()` (would Rampart refuse it for this session?), `pickQuote()` and `selectBestQuote()`.
 - **Browser** (`@rampart/sdk/browser`): `RampRunner` follows a session with its client secret and performs each `next_action`: opens the provider page, mounts Stripe's onramp widget, or has the wallet sign (`stellarWalletsKitSigner` adapts Stellar Wallets Kit: Varial (formerly Freighter), xBull, Albedo and others).
 
 ```ts

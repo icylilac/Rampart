@@ -211,9 +211,10 @@ export class AnchorProvider implements RampProvider {
 
   /**
    * The firm quote to start the SEP-24 flow with, now that the wallet has a
-   * SEP-10 token: the bound quote if it is already firm, otherwise a new
-   * POST /quote for the bound pair and amount, checked by `intent.accept`
-   * and confirmed against the anchor's own copy (GET /quote/:id).
+   * SEP-10 token: the bound quote if it is already firm (read back from the
+   * anchor and checked again), otherwise a new POST /quote for the bound
+   * pair and amount, checked by `intent.accept` and confirmed against the
+   * anchor's own copy (GET /quote/:id).
    * Never throws: when there is no quote to pass, the outcome says why and
    * the flow starts without one.
    */
@@ -221,7 +222,7 @@ export class AnchorProvider implements RampProvider {
     const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
     const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
     if (!support.supported) return none(support.reason);
-    if (intent.type === "firm" && intent.providerQuoteId) return { quoteId: intent.providerQuoteId, note: null, firm: null };
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(support.client, intent, token, anchor.domain);
     let firm: NormalizedQuote;
     try {
       const q = await support.client.createQuote(
@@ -239,6 +240,28 @@ export class AnchorProvider implements RampProvider {
     }
     const unconfirmed = await this.confirmFirmQuote(support.client, firm, token, anchor.domain);
     if (unconfirmed) return none(unconfirmed);
+    return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * A bound quote that is already firm with this anchor: read back by its id
+   * and checked against the session like a new one, since Rampart has only
+   * the anchor's word for what the id stands for.
+   */
+  private async boundFirmQuote(client: Sep38Client, intent: QuoteIntent, token: string, domain: string): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    let firm: NormalizedQuote;
+    try {
+      firm = fromSep38Quote(await client.getQuote(intent.providerQuoteId!, token), domain);
+    } catch (e) {
+      return none(`${domain} couldn't confirm the bound firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    if (firm.provider_quote_id !== intent.providerQuoteId) return none(`${domain} answered for another quote than ${intent.providerQuoteId}.`);
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${domain}'s bound firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
     return { quoteId: firm.provider_quote_id, note: null, firm };
   }
 

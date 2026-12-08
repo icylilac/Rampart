@@ -19,7 +19,8 @@ import { usdc } from "../src/stellar/network";
  * project selects it for a SEP-24 deposit session, and when the wallet
  * (funded by Friendbot) signs in, Rampart gets a firm quote and passes its
  * quote_id into the anchor's interactive deposit. The anchor's own record of
- * the deposit then carries that quote_id. Then the refusals, with real quotes.
+ * the deposit then carries that quote_id (Rampart reads the firm quote back
+ * with GET /quote/:id before passing it). Then the refusals, with real quotes.
  *
  * Off by default: it needs the network, Friendbot and the test anchor.
  */
@@ -85,6 +86,15 @@ describe.runIf(enabled)("quotes from testanchor.stellar.org", () => {
     expect(q.fee?.asset).toBe("iso4217:USD");
     expect(q.expires_at).toBeNull();
     expect(q.provider_quote_id).toBeNull();
+  }, 60_000);
+
+  it("lists the pairs the anchor quotes, each taking a quote_id in SEP-24", async () => {
+    const { data, errors } = await ramp.quotes.pairs();
+    expect(errors).toEqual([]);
+    expect(data).toContainEqual(
+      expect.objectContaining({ provider: "ANCHOR", anchor_domain: ANCHOR, direction: "ON", asset: "USDC", fiat_currency: "USD", sell_asset: "iso4217:USD", buy_asset: USDC, quote_id_supported: true }),
+    );
+    expect(data).toContainEqual(expect.objectContaining({ direction: "OFF", asset: "USDC", fiat_currency: "USD", quote_id_supported: true }));
   }, 60_000);
 
   let used: { session: RampSession; sep24QuoteId: string };

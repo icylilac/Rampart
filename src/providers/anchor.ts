@@ -11,11 +11,11 @@ import {
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
-import type { NormalizedQuote } from "../domain/quote";
+import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
-import { networkPassphrase, toSdkAsset, type AssetRef } from "../stellar/network";
+import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
   Capabilities,
   CreateInput,
@@ -143,6 +143,34 @@ export class AnchorProvider implements RampProvider {
   }
 
   /**
+   * The pairs this anchor quotes that Rampart can ramp: each Stellar asset
+   * sessions take (USDC, XLM) that its SEP-38 /info lists, against each fiat
+   * currency it lists, both ways; with whether a quote for the pair can go
+   * into SEP-24 as quote_id, read from its SEP-24 /info.
+   */
+  async quotePairs(domain: string): Promise<QuotePair[]> {
+    const anchor = await this.discover(domain);
+    const info = await this.quoteClient(anchor).info();
+    const sep24 = await this.sep24Info(anchor);
+    const listed = new Set(info.assets.map((a) => a.asset));
+    const fiat = info.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code);
+    const pairs: QuotePair[] = [];
+    for (const code of ["USDC", "XLM"]) {
+      const crypto = stellarAssetId(resolveAsset(code));
+      if (!listed.has(crypto)) continue;
+      for (const currency of fiat) {
+        for (const direction of ["ON", "OFF"] as const) {
+          const kind = direction === "ON" ? "deposit" : "withdraw";
+          const [sell_asset, buy_asset] = direction === "ON" ? [fiatAssetId(currency), crypto] : [crypto, fiatAssetId(currency)];
+          const note = sep24 ? sep24QuoteRefusal(sep24, anchor.domain, kind, code) : `Could not read ${anchor.domain}'s SEP-24 /info.`;
+          pairs.push({ provider: "ANCHOR", anchor_domain: anchor.domain, direction, asset: code, fiat_currency: currency, sell_asset, buy_asset, quote_id_supported: note === null, note });
+        }
+      }
+    }
+    return pairs;
+  }
+
+  /**
    * Can this anchor take a SEP-38 quote_id in a SEP-24 deposit or withdraw
    * of the asset? It must publish a quote server that lists the pair, and its
    * SEP-24 /info must have the asset enabled for that direction. SEP-24's
@@ -154,13 +182,10 @@ export class AnchorProvider implements RampProvider {
     req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
   ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
     if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
-    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
-    const info = res?.ok ? ((await res.json().catch(() => null)) as Record<string, Record<string, Sep24AssetInfo>> | null) : null;
+    const info = await this.sep24Info(anchor);
     if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-24 /info.` };
-    const code = sep24Code(req.assetCode);
-    const entry = info[req.kind]?.[code];
-    if (!entry?.enabled) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info doesn't offer ${code} for ${req.kind}.` };
-    if (entry.quotes_supported === false) return { supported: false, reason: `${anchor.domain}'s SEP-24 /info says ${code} ${req.kind}s don't take quotes.` };
+    const refusal = sep24QuoteRefusal(info, anchor.domain, req.kind, req.assetCode);
+    if (refusal) return { supported: false, reason: refusal };
     const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
     try {
       if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
@@ -170,6 +195,12 @@ export class AnchorProvider implements RampProvider {
       return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
     }
     return { supported: true, client };
+  }
+
+  /** The anchor's SEP-24 /info, or null when it can't be read. */
+  async sep24Info(anchor: AnchorInfo): Promise<Sep24Info | null> {
+    const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
+    return res?.ok ? ((await res.json().catch(() => null)) as Sep24Info | null) : null;
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -211,8 +242,10 @@ export class AnchorProvider implements RampProvider {
 
   /**
    * The firm quote to start the SEP-24 flow with, now that the wallet has a
-   * SEP-10 token: the bound quote if it is already firm, otherwise a new
-   * POST /quote for the bound pair and amount, checked by `intent.accept`.
+   * SEP-10 token: the bound quote if it is already firm (read back from the
+   * anchor and checked again), otherwise a new POST /quote for the bound
+   * pair and amount, checked by `intent.accept` and confirmed against the
+   * anchor's own copy (GET /quote/:id).
    * Never throws: when there is no quote to pass, the outcome says why and
    * the flow starts without one.
    */
@@ -220,7 +253,7 @@ export class AnchorProvider implements RampProvider {
     const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
     const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
     if (!support.supported) return none(support.reason);
-    if (intent.type === "firm" && intent.providerQuoteId) return { quoteId: intent.providerQuoteId, note: null, firm: null };
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(support.client, intent, token, anchor.domain);
     let firm: NormalizedQuote;
     try {
       const q = await support.client.createQuote(
@@ -236,7 +269,48 @@ export class AnchorProvider implements RampProvider {
     } catch (e) {
       return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
     }
+    const unconfirmed = await this.confirmFirmQuote(support.client, firm, token, anchor.domain);
+    if (unconfirmed) return none(unconfirmed);
     return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * A bound quote that is already firm with this anchor: read back by its id
+   * and checked against the session like a new one, since Rampart has only
+   * the anchor's word for what the id stands for.
+   */
+  private async boundFirmQuote(client: Sep38Client, intent: QuoteIntent, token: string, domain: string): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    let firm: NormalizedQuote;
+    try {
+      firm = fromSep38Quote(await client.getQuote(intent.providerQuoteId!, token), domain);
+    } catch (e) {
+      return none(`${domain} couldn't confirm the bound firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    if (firm.provider_quote_id !== intent.providerQuoteId) return none(`${domain} answered for another quote than ${intent.providerQuoteId}.`);
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${domain}'s bound firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
+    return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * Reads a firm quote back from the anchor (SEP-38 GET /quote/:id) and
+   * compares it field by field with the copy Rampart holds, so the id passed
+   * into SEP-24 names exactly the quote that was checked. Returns why it
+   * can't be confirmed, or null when it is.
+   */
+  private async confirmFirmQuote(client: Sep38Client, firm: NormalizedQuote, token: string, domain: string): Promise<string | null> {
+    let stored: NormalizedQuote;
+    try {
+      stored = fromSep38Quote(await client.getQuote(firm.provider_quote_id!, token), domain);
+    } catch (e) {
+      return `${domain} couldn't confirm its firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`;
+    }
+    const differ = quoteDifferences(firm, stored);
+    return differ.length ? `${domain}'s copy of its firm quote differs in ${differ.join(", ")}.` : null;
   }
 
   /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow, with the bound quote's id when the anchor takes it. */
@@ -423,6 +497,21 @@ type Sep24AssetInfo = { enabled?: boolean; min_amount?: number; max_amount?: num
 
 /** SEP-24 calls XLM "native". */
 const sep24Code = (code: string) => (code === "XLM" ? "native" : code);
+
+type Sep24Info = Partial<Record<"deposit" | "withdraw", Record<string, Sep24AssetInfo>>>;
+
+/**
+ * Why the anchor's SEP-24 /info rules out a quote_id for this asset and
+ * direction, or null when it doesn't: the asset must be enabled for it, and
+ * an asset marked `quotes_supported: false` is taken at its word.
+ */
+export function sep24QuoteRefusal(info: Sep24Info, domain: string, kind: "deposit" | "withdraw", assetCode: string): string | null {
+  const code = sep24Code(assetCode);
+  const entry = info[kind]?.[code];
+  if (!entry?.enabled) return `${domain}'s SEP-24 /info doesn't offer ${code} for ${kind}.`;
+  if (entry.quotes_supported === false) return `${domain}'s SEP-24 /info says ${code} ${kind}s don't take quotes.`;
+  return null;
+}
 
 function toMemo(value?: string, type?: string): Memo | null {
   if (!value) return null;

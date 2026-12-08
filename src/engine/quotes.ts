@@ -8,6 +8,7 @@ import {
   stellarAssetId,
   type NormalizedQuote,
   type QuoteFee,
+  type QuotePair,
   type QuoteProvider,
   type QuoteType,
 } from "../domain/quote";
@@ -16,7 +17,7 @@ import { db } from "../lib/db";
 import { ApiError, badRequest, notFound } from "../lib/errors";
 import { anchorProvider } from "../providers/registry";
 import type { NextAction, QuoteIntent, QuoteOutcome } from "../providers/types";
-import { sandboxQuote } from "../providers/sandbox-quotes";
+import { sandboxQuote, sandboxQuotePairs } from "../providers/sandbox-quotes";
 import { resolveAsset, type AssetRef } from "../stellar/network";
 import { getSession, type Caller } from "./sessions";
 
@@ -216,6 +217,31 @@ export async function listQuotes(caller: Caller, req: QuoteRequest, now = new Da
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       errors.push({ provider: "ANCHOR", anchor_domain: domain || null, code: e.code, message: e.message });
+    }
+  }
+  return { data, errors };
+}
+
+/**
+ * The pairs the caller can get quotes for: the sandbox's with a test key,
+ * otherwise those of every allowed anchor (or just `anchorDomain`) with a
+ * SEP-38 quote server. Anchors that can't say are listed under `errors`.
+ */
+export async function listQuotePairs(caller: Caller, req: { anchorDomain?: string } = {}): Promise<{ data: (QuotePair & { object: "quote_pair" })[]; errors: QuoteError[] }> {
+  const tag = (p: QuotePair) => ({ object: "quote_pair" as const, ...p });
+  if (!caller.livemode) {
+    if (!config().SANDBOX_ENABLED) throw new ApiError(403, "test_mode_disabled", "Test mode is disabled on this deployment.");
+    return { data: sandboxQuotePairs().map(tag), errors: [] };
+  }
+  const domains = req.anchorDomain ? [req.anchorDomain.trim().toLowerCase()] : anchorDomains();
+  const data: (QuotePair & { object: "quote_pair" })[] = [];
+  const errors: QuoteError[] = [];
+  for (const domain of domains) {
+    try {
+      data.push(...(await anchorProvider().quotePairs(domain)).map(tag));
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      errors.push({ provider: "ANCHOR", anchor_domain: domain, code: e.code, message: e.message });
     }
   }
   return { data, errors };

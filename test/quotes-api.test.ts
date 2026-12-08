@@ -3,9 +3,11 @@ import { Keypair, TransactionBuilder, type Transaction } from "@stellar/stellar-
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../src/app";
+import { signQuote } from "../src/engine/quotes";
 import { encrypt } from "../src/lib/crypto";
 import { db } from "../src/lib/db";
 import { newApiKey } from "../src/lib/keys";
+import { fromSep38Quote, parseSep38Quote } from "../src/providers/sep38";
 import { usdc } from "../src/stellar/network";
 import { ANCHOR_DOMAIN, fakeAnchor } from "./fake-anchor";
 
@@ -178,6 +180,94 @@ describe("listing quotes", () => {
     expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", type: "firm" })).body.error.code).toBe("firm_quote_needs_wallet");
     expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", provider: "STRIPE" })).body.error.code).toBe("provider_has_no_quotes");
     expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", crypto_amount: "5" })).body.error.code).toBe("one_amount");
+  });
+});
+
+// ------------------------------------------------------------------ pairs
+
+describe("listing the pairs that can be quoted", () => {
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await makeProject();
+  });
+
+  type Pair = { provider: string; anchor_domain: string | null; direction: string; asset: string; fiat_currency: string; sell_asset: string; buy_asset: string; quote_id_supported: boolean; note: string | null };
+  async function pairs(key: string, query: Record<string, string> = {}) {
+    const res = await app.inject({ method: "GET", url: `/v1/quotes/pairs?${new URLSearchParams(query)}`, headers: auth(key) });
+    return { status: res.statusCode, body: res.json() as { object: string; data: Pair[]; errors: { code: string; anchor_domain: string | null }[] } & ErrorBody };
+  }
+
+  it("gives test keys the sandbox's pairs", async () => {
+    const { status, body } = await pairs(f.testKey);
+    expect(status).toBe(200);
+    expect(body.object).toBe("list");
+    expect(body.data).toHaveLength(8);
+    expect(body.data.every((p) => p.provider === "SANDBOX" && p.quote_id_supported)).toBe(true);
+    expect(body.data).toContainEqual(expect.objectContaining({ direction: "ON", asset: "USDC", fiat_currency: "USD", sell_asset: "iso4217:USD", buy_asset: USDC }));
+  });
+
+  it("lists testanchor's pairs from its SEP-38 /info, each taking a quote_id in SEP-24", async () => {
+    const { status, body } = await pairs(f.liveKey);
+    expect(status).toBe(200);
+    expect(body.errors).toEqual([]);
+    // USDC and XLM (SRT isn't an asset sessions take) against USD and CAD, both ways.
+    expect(body.data).toHaveLength(8);
+    expect(body.data.map((p) => `${p.direction} ${p.asset}/${p.fiat_currency}`).sort()).toEqual([
+      "OFF USDC/CAD",
+      "OFF USDC/USD",
+      "OFF XLM/CAD",
+      "OFF XLM/USD",
+      "ON USDC/CAD",
+      "ON USDC/USD",
+      "ON XLM/CAD",
+      "ON XLM/USD",
+    ]);
+    expect(body.data).toContainEqual({
+      object: "quote_pair",
+      provider: "ANCHOR",
+      anchor_domain: ANCHOR_DOMAIN,
+      direction: "OFF",
+      asset: "XLM",
+      fiat_currency: "USD",
+      sell_asset: "stellar:native",
+      buy_asset: "iso4217:USD",
+      quote_id_supported: true,
+      note: null,
+    });
+  });
+
+  it("says which pairs' quotes can't reach SEP-24, and why", async () => {
+    const info = anchor.state.sep24Info;
+    anchor.state.sep24Info = { ...info, deposit: { USDC: { enabled: true, quotes_supported: false } } };
+    try {
+      const { body } = await pairs(f.liveKey);
+      const onUsdc = body.data.find((p) => p.direction === "ON" && p.asset === "USDC" && p.fiat_currency === "USD")!;
+      expect(onUsdc).toMatchObject({ quote_id_supported: false, note: expect.stringMatching(/USDC deposits don't take quotes/) });
+      const onXlm = body.data.find((p) => p.direction === "ON" && p.asset === "XLM")!;
+      expect(onXlm).toMatchObject({ quote_id_supported: false, note: expect.stringMatching(/doesn't offer native for deposit/) });
+      expect(body.data.filter((p) => p.direction === "OFF").every((p) => p.quote_id_supported)).toBe(true);
+    } finally {
+      anchor.state.sep24Info = info;
+    }
+  });
+
+  it("lists an anchor without a quote server, or one not allowed, under errors", async () => {
+    anchor.state.quoteServer = false;
+    try {
+      const { status, body } = await pairs(f.liveKey);
+      expect(status).toBe(200);
+      expect(body.data).toEqual([]);
+      expect(body.errors).toEqual([expect.objectContaining({ code: "anchor_quotes_not_supported", anchor_domain: ANCHOR_DOMAIN })]);
+    } finally {
+      anchor.state.quoteServer = true;
+    }
+    const other = await pairs(f.liveKey, { anchor_domain: "anchor.example.com" });
+    expect(other.body.errors).toEqual([expect.objectContaining({ code: "anchor_not_allowed", anchor_domain: "anchor.example.com" })]);
+  });
+
+  it("needs an API key", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/quotes/pairs" });
+    expect(res.statusCode).toBe(401);
   });
 });
 
@@ -438,11 +528,27 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     const sent = anchor.state.interactiveRequests[before];
     expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
     expect(sent).toMatchObject({ asset_code: "USDC", amount: "10", source_asset: "iso4217:USD" });
+    expect(anchor.state.quoteReads.at(-1)).toBe(sent.quote_id);
 
     expect(res.json().quote).toMatchObject({ quote_id: q.id, type: "firm", status: "USED", sep24_quote_id: sent.quote_id, note: null });
     const bound = (await app.inject({ method: "GET", url: `/v1/sessions/${session.id}/quote`, headers: auth(f.liveKey) })).json();
     expect(bound).toMatchObject({ type: "firm", status: "USED", provider_quote_id: sent.quote_id, sell_amount: "10", buy_amount: "8.8235", sep24: { quote_id: sent.quote_id, note: null } });
     expect(bound.expires_at).not.toBeNull();
+  });
+
+  it("passes the quote_id to an interactive withdraw, with the fiat it pays out as destination_asset", async () => {
+    const { wallet, session, q } = await depositWithQuote({ direction: "OFF", fiat_amount: undefined, crypto_amount: 5 });
+    expect(q).toMatchObject({ direction: "OFF", sell_asset: USDC, buy_asset: "iso4217:USD", sell_amount: "5" });
+    const before = anchor.state.interactiveRequests.length;
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(200);
+
+    expect(anchor.state.quoteRequests.at(-1)).toEqual({ sell_asset: USDC, buy_asset: "iso4217:USD", sell_amount: "5", context: "sep24" });
+    const sent = anchor.state.interactiveRequests[before];
+    expect(sent).toMatchObject({ asset_code: "USDC", amount: "5", destination_asset: "iso4217:USD" });
+    expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
+    expect(sent.source_asset).toBeUndefined();
+    expect(res.json().quote).toMatchObject({ type: "firm", status: "USED", sep24_quote_id: sent.quote_id });
   });
 
   it("passes no quote_id, and says why, when the anchor's SEP-24 asset doesn't take quotes", async () => {
@@ -474,6 +580,34 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     }
   });
 
+  it("passes no quote_id when the anchor's own copy of the firm quote differs", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.readBack = (_id, issued) => ({ status: 200, body: { ...issued, buy_amount: "8.5" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote).toMatchObject({ sep24_quote_id: null, type: "indicative", status: "USED" });
+      expect(res.json().quote.note).toMatch(/copy of its firm quote differs in buy_amount/);
+    } finally {
+      anchor.state.readBack = null;
+    }
+  });
+
+  it("passes no quote_id when the anchor can't find the firm quote it just gave", async () => {
+    const { wallet, session } = await depositWithQuote();
+    anchor.state.readBack = () => ({ status: 404, body: { error: "quote not found" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/couldn't confirm its firm quote.*quote not found/);
+    } finally {
+      anchor.state.readBack = null;
+    }
+  });
+
   it("passes no quote_id when the anchor won't give a firm quote", async () => {
     const { wallet, session } = await depositWithQuote();
     anchor.state.quote = () => ({ status: 400, body: { error: "KYC required" } });
@@ -485,6 +619,60 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
       expect(res.json().quote.note).toMatch(/KYC required/);
     } finally {
       anchor.state.quote = null;
+    }
+  });
+
+  /** A live deposit with a firm testanchor quote bound to it, as if Rampart had been given one already. */
+  async function depositWithFirmQuote(id: string) {
+    const wallet = Keypair.random();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/sessions",
+      headers: auth(f.liveKey),
+      payload: { direction: "ON", provider: "ANCHOR", anchor_domain: ANCHOR_DOMAIN, wallet_address: wallet.publicKey(), asset: "USDC", fiat_currency: "USD", fiat_amount: 10, skip_preflight: true },
+    });
+    const session = res.json() as { id: string; next_action: { xdr: string; network_passphrase: string } };
+    const raw = {
+      id,
+      expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      price: "1.02",
+      total_price: "1.1333333",
+      sell_asset: "iso4217:USD",
+      sell_amount: "10",
+      buy_asset: USDC,
+      buy_amount: "8.8235",
+      fee: { total: "1.00", asset: "iso4217:USD" },
+    };
+    anchor.state.issued.set(id, raw);
+    const signed = signQuote(fromSep38Quote(parseSep38Quote(raw), ANCHOR_DOMAIN), { projectId: f.project.id, livemode: true, sessionId: session.id }, new Date());
+    const bound = await select(f.liveKey, session.id, signed);
+    expect(bound.status).toBe(200);
+    expect(bound.body).toMatchObject({ type: "firm", provider_quote_id: id });
+    return { wallet, session };
+  }
+
+  it("passes a bound firm quote's id once the anchor confirms it, without asking for another", async () => {
+    const { wallet, session } = await depositWithFirmQuote("bound-firm-ok");
+    const [interactive, firmRequests] = [anchor.state.interactiveRequests.length, anchor.state.quoteRequests.length];
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(200);
+    expect(anchor.state.quoteRequests.length).toBe(firmRequests);
+    expect(anchor.state.quoteReads.at(-1)).toBe("bound-firm-ok");
+    expect(anchor.state.interactiveRequests[interactive]).toMatchObject({ quote_id: "bound-firm-ok", amount: "10", source_asset: "iso4217:USD" });
+    expect(res.json().quote).toMatchObject({ type: "firm", status: "USED", sep24_quote_id: "bound-firm-ok", note: null });
+  });
+
+  it("passes no quote_id when the anchor's copy of a bound firm quote no longer fits the session", async () => {
+    const { wallet, session } = await depositWithFirmQuote("bound-firm-moved");
+    anchor.state.readBack = (_id, issued) => ({ status: 200, body: { ...issued, sell_amount: "12" } });
+    try {
+      const before = anchor.state.interactiveRequests.length;
+      const res = await signIn(wallet, session);
+      expect(res.statusCode).toBe(200);
+      expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+      expect(res.json().quote.note).toMatch(/bound firm quote was refused.*fiat_amount is 10; the quote has 12/);
+    } finally {
+      anchor.state.readBack = null;
     }
   });
 
@@ -501,6 +689,20 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     expect(authed.json().quote).toBeNull();
     expect(anchor.state.interactiveRequests[before]).toMatchObject({ amount: "5" });
     expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
+  });
+
+  it("refuses an indicative quote turned firm after it was bound, before asking the anchor about the forged id", async () => {
+    const { wallet, session } = await depositWithQuote();
+    await db().sessionQuote.update({
+      where: { sessionId: session.id },
+      data: { type: "FIRM", providerQuoteId: "forged", expiresAt: new Date(Date.now() + 3600_000) },
+    });
+    const [reads, interactive] = [anchor.state.quoteReads.length, anchor.state.interactiveRequests.length];
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("quote_altered");
+    expect(anchor.state.quoteReads.length).toBe(reads);
+    expect(anchor.state.interactiveRequests.length).toBe(interactive);
   });
 
   it("refuses to sign in with a quote altered since it was selected, before contacting the anchor", async () => {

@@ -5,8 +5,9 @@
  *
  * Reads the anchor's stellar.toml (SEP-1), confirms SEP-10 and SEP-24
  * endpoints, and lists the deposit/withdraw assets from SEP-24 /info. If the
- * anchor publishes a SEP-38 quote server, lists the assets it quotes and an
- * indicative price for depositing `amount` (default 10) of fiat for USDC.
+ * anchor publishes a SEP-38 quote server, lists the assets it quotes, the
+ * pairs whose quote_id Rampart can pass into SEP-24, and an indicative price
+ * for depositing `amount` (default 10) of fiat for USDC.
  */
 import { stellarAssetId } from "../src/domain/quote";
 import { AnchorProvider } from "../src/providers/anchor";
@@ -22,7 +23,8 @@ async function main() {
   // The allowlist guards the running service; this CLI checks whatever it is given.
   process.env.ANCHOR_DOMAINS = [process.env.ANCHOR_DOMAINS, domain].filter(Boolean).join(",");
 
-  const anchor = await new AnchorProvider().discover(domain);
+  const provider = new AnchorProvider();
+  const anchor = await provider.discover(domain);
   console.log(`Anchor:          ${anchor.domain}`);
   console.log(`SEP-10 auth:     ${anchor.webAuthEndpoint}`);
   console.log(`SEP-10 signer:   ${anchor.signingKey}`);
@@ -49,6 +51,11 @@ async function main() {
     const methods = [...(a.sell_delivery_methods ?? []), ...(a.buy_delivery_methods ?? [])].map((m) => m.name);
     const extra = [a.country_codes?.length ? `countries ${a.country_codes.join("/")}` : "", methods.length ? `via ${[...new Set(methods)].join("/")}` : ""].filter(Boolean);
     console.log(`  quotes         ${a.asset}${extra.length ? ` (${extra.join(", ")})` : ""}`);
+  }
+  // The pairs Rampart can ramp with this anchor, and whether a selected quote's id reaches SEP-24.
+  for (const p of await provider.quotePairs(anchor.domain)) {
+    const pair = `${p.direction === "ON" ? "deposit " : "withdraw"} ${p.asset}/${p.fiat_currency}`;
+    console.log(`  quote_id       ${pair.padEnd(18)} ${p.quote_id_supported ? "passed to SEP-24" : `not passed: ${p.note}`}`);
   }
   const fiat = quoteInfo.assets.find((a) => a.asset === "iso4217:USD")?.asset ?? quoteInfo.assets.find((a) => a.asset.startsWith("iso4217:"))?.asset;
   const usdcId = stellarAssetId(usdc());

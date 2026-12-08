@@ -306,13 +306,33 @@ quotes. SEP-38's `GET /price` only defines the `sep6` and `sep31` contexts
 (testanchor.stellar.org refuses `sep24` there), so indicative prices are
 asked with `sep6`; firm quotes use `sep24`.
 
+**What can be quoted.** `GET /v1/quotes/pairs` (optionally `anchor_domain`)
+lists the pairs a caller can get quotes for: with a test key, the sandbox's
+(USDC and XLM against USD and EUR, both ways); with a live key, each
+allow-listed anchor's, read from its SEP-38 `/info` (each Stellar asset
+sessions take that it lists, against each fiat currency it lists, both
+ways). Each pair says whether a quote selected for it can reach the flow
+(`quote_id_supported`), read from the anchor's SEP-24 `/info`, and if not
+why (`note`). For testanchor.stellar.org that is USDC and XLM against USD
+and CAD, every one taking a `quote_id`. Anchors that can't say are listed
+under `errors`.
+
+```json
+{ "object": "quote_pair", "provider": "ANCHOR", "anchor_domain": "testanchor.stellar.org",
+  "direction": "ON", "asset": "USDC", "fiat_currency": "USD",
+  "sell_asset": "iso4217:USD", "buy_asset": "stellar:USDC:GBBD...LA5",
+  "quote_id_supported": true, "note": null }
+```
+
 **Firm quotes.** An anchor gives a firm quote (SEP-38 `POST /quote`) only to
 an authenticated account, and the account here is the user's wallet, whose
 SEP-10 token Rampart only has once the wallet signs in. So live firm quotes
 aren't listed (`400 firm_quote_needs_wallet`): the project selects an
 indicative quote, and at sign-in Rampart asks the anchor for a firm one with
 the same assets and the same fixed amount, checks it against the session,
-and passes its id into the SEP-24 interactive request (`quote_id`, with
+reads it back from the anchor (SEP-38 `GET /quote/:id`) and compares the
+copies field by field (id, assets, amounts, prices, fee, expiry), and passes
+its id into the SEP-24 interactive request (`quote_id`, with
 `amount` set to the quote's `sell_amount` and `source_asset` or
 `destination_asset` set as SEP-24 requires). The session quote then becomes
 `firm`, with the anchor's id and expiry; what was selected is kept.
@@ -322,8 +342,11 @@ quote server that lists the pair, and its SEP-24 `/info` has the asset
 enabled for the direction (an asset marked `quotes_supported: false` is
 taken at its word; SEP-24 defines no such flag). When it isn't passed, the
 SEP-24 flow starts without it, and the session says why in
-`quote.note` (e.g. the anchor gave no firm quote, or the firm quote moved the
-fixed amount). The anchor's transaction then carries the `quote_id`, as
+`quote.note` (e.g. the anchor gave no firm quote, the firm quote moved the
+fixed amount, or the anchor's own copy of it differs or can't be found). A
+bound quote that is already firm is read back the same way, and checked
+against the session again, before its id is passed. For an off-ramp the
+fiat paid out goes in as `destination_asset`. The anchor's transaction then carries the `quote_id`, as
 testanchor.stellar.org's does.
 
 **The sandbox's quotes** are deterministic, so tests and demos replay
@@ -420,6 +443,7 @@ signatures, so the API key never leaves the project's server.
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
 | `GET` | `/v1/quotes` | Normalized, signed [quotes](#quotes-sep-38) for a trade or a session: SEP-38 anchors (live) or the sandbox (test) | ✅ |
+| `GET` | `/v1/quotes/pairs` | The pairs that can be quoted (sandbox or each allowed anchor), and whether a quote for each reaches the flow as `quote_id` | ✅ |
 | `POST` | `/v1/sessions/:id/quote` | Select a quote for the session: checked, then bound to it | ✅ |
 | `GET` | `/v1/sessions/:id/quote` | The session's bound quote, and the `quote_id` its anchor got | ✅ |
 | `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
@@ -538,7 +562,7 @@ as `sandbox.simulating`.
 [`@rampart/sdk`](../packages/sdk/README.md) (in `packages/sdk`, no runtime dependencies):
 
 - **Server** (`@rampart/sdk`): typed client for every endpoint above, retries for safe requests, `listAll()` pagination, `Rampart.webhooks.constructEvent()`, and sandbox helpers.
-- **Quotes** (`@rampart/sdk`): `ramp.quotes.list()`, `ramp.sessions.selectQuote()` and `ramp.sessions.quote()`, plus `quoteProblems()` (would Rampart refuse it for this session?), `pickQuote()` and `selectBestQuote()`.
+- **Quotes** (`@rampart/sdk`): `ramp.quotes.list()`, `ramp.quotes.pairs()`, `ramp.sessions.selectQuote()` and `ramp.sessions.quote()`, plus `quoteProblems()` (would Rampart refuse it for this session?), `pickQuote()` and `selectBestQuote()`.
 - **Browser** (`@rampart/sdk/browser`): `RampRunner` follows a session with its client secret and performs each `next_action`: opens the provider page, mounts Stripe's onramp widget, or has the wallet sign (`stellarWalletsKitSigner` adapts Stellar Wallets Kit: Varial (formerly Freighter), xBull, Albedo and others).
 
 ```ts
@@ -853,11 +877,11 @@ Postgres database, both on free plans:
 | `pnpm run project:create --name ... [--webhook-url ...]` | Create a project with live and test keys and a webhook secret |
 | `pnpm run typecheck` / `pnpm test` | TypeScript check / tests (integration tests use `TEST_DATABASE_URL`, or start an embedded Postgres if unset) |
 | `RAMPART_TESTNET=1 pnpm test test/testnet-sponsorship.test.ts` | Sponsored onboarding and a SEP-24 deposit on the real testnet, with Friendbot and testanchor.stellar.org, plus the refusals there |
-| `RAMPART_TESTNET=1 pnpm test test/testnet-quotes.test.ts` | Quotes from testanchor.stellar.org: an indicative price, a firm quote at sign-in, and its `quote_id` on the anchor's SEP-24 deposit, plus the refusals |
+| `RAMPART_TESTNET=1 pnpm test test/testnet-quotes.test.ts` | Quotes from testanchor.stellar.org: its quote pairs, an indicative price, a firm quote at sign-in, and its `quote_id` on the anchor's SEP-24 deposit, plus the refusals |
 | `pnpm run sdk:build` / `pnpm run sdk:test` | Build / test the SDK |
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |
-| `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes and an indicative price |
+| `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes, which pairs' `quote_id` reaches SEP-24, and an indicative price |
 | `pnpm run receipt:check <C…> <session id \| tx hash \| receipt id \| wallet> [TESTNET\|PUBLIC]` | Read on-chain receipts and confirm their delivery transactions (no key needed); a wallet lists its receipts from the contract's events |
 | `cd contracts && cargo test` | Contract tests (`stellar contract build` for the WASM) |
 
@@ -881,6 +905,14 @@ SEP-38 server:   https://testanchor.stellar.org/sep38
   quotes         stellar:native
   quotes         iso4217:USD (countries US, via WIRE)
   quotes         iso4217:CAD (countries CA, via WIRE)
+  quote_id       deposit  USDC/USD  passed to SEP-24
+  quote_id       withdraw USDC/USD  passed to SEP-24
+  quote_id       deposit  USDC/CAD  passed to SEP-24
+  quote_id       withdraw USDC/CAD  passed to SEP-24
+  quote_id       deposit  XLM/USD   passed to SEP-24
+  quote_id       withdraw XLM/USD   passed to SEP-24
+  quote_id       deposit  XLM/CAD   passed to SEP-24
+  quote_id       withdraw XLM/CAD   passed to SEP-24
 Indicative:      10 iso4217:USD → 8.8235 stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
                  price 1.0200034, total price 1.1333371111, fee 1 iso4217:USD
 ```

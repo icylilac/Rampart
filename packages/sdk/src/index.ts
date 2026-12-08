@@ -13,6 +13,7 @@ import {
   type ProvidersResponse,
   type Quote,
   type QuoteList,
+  type QuotePairList,
   type RampSession,
   type SessionEvents,
   type SessionQuote,
@@ -83,6 +84,14 @@ export class Rampart {
      */
     list: (params: ListQuotesParams): Promise<QuoteList> =>
       request(this.opts, "GET", "v1/quotes", { query: params as Record<string, string | number | undefined>, retry: true }),
+
+    /**
+     * The pairs you can get quotes for (the sandbox's with a test key, each
+     * allowed anchor's with a live one), and whether a quote for each reaches
+     * the provider's flow. Anchors that couldn't say are listed under `errors`.
+     */
+    pairs: (params: { anchor_domain?: string } = {}): Promise<QuotePairList> =>
+      request(this.opts, "GET", "v1/quotes/pairs", { query: params, retry: true }),
   };
 
   /** Sponsored onboardings (testnet): see `@rampart/sdk/sponsor` for signing them. */

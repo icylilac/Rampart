@@ -125,6 +125,27 @@ describe("quotes through the client", () => {
     expect((await ramp.sessions.quote(SESSION_ID)).status).toBe("USED");
   });
 
+  it("lists the pairs that can be quoted, for every anchor or one", async () => {
+    const pair = {
+      object: "quote_pair",
+      provider: "ANCHOR",
+      anchor_domain: "testanchor.stellar.org",
+      direction: "ON",
+      asset: "USDC",
+      fiat_currency: "USD",
+      sell_asset: "iso4217:USD",
+      buy_asset: USDC,
+      quote_id_supported: true,
+      note: null,
+    };
+    const { ramp, calls } = client({ "GET /v1/quotes/pairs": { object: "list", data: [pair], errors: [] } });
+    const all = await ramp.quotes.pairs();
+    expect(all.data[0]).toEqual(pair);
+    expect(new URL(calls[0].url).search).toBe("");
+    await ramp.quotes.pairs({ anchor_domain: "testanchor.stellar.org" });
+    expect(new URL(calls[1].url).searchParams.get("anchor_domain")).toBe("testanchor.stellar.org");
+  });
+
   it("selects the best quote for a session in one call", async () => {
     const good = quote({ id: "rq_good", buy_amount: "9" });
     const other = quote({ id: "rq_other", sell_amount: "12" });

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canonicalAmount, directionOf, fiatAssetId, parseAssetId, sameAmount, stellarAssetId, toUnits } from "../src/domain/quote";
+import { canonicalAmount, directionOf, fiatAssetId, parseAssetId, quoteDifferences, sameAmount, stellarAssetId, toUnits } from "../src/domain/quote";
 import { ApiError } from "../src/lib/errors";
-import { parseStellarToml } from "../src/providers/anchor";
+import { parseStellarToml, sep24QuoteRefusal } from "../src/providers/anchor";
 import {
   fromSep38Price,
   fromSep38Quote,
@@ -112,6 +112,33 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(q.direction).toBe("ON");
   });
 
+  it("finds no difference between a firm quote and the same quote read back, however its numbers are written", () => {
+    const raw = fixture("sep38-quote-deposit.json") as Record<string, unknown>;
+    const q = fromSep38Quote(parseSep38Quote(raw), "testanchor.stellar.org");
+    const again = fromSep38Quote(
+      parseSep38Quote({ ...raw, sell_amount: "5.00", price: "1.01999184010", expires_at: "2026-12-06T12:00:00.000Z" }),
+      "testanchor.stellar.org",
+    );
+    expect(quoteDifferences(q, again)).toEqual([]);
+  });
+
+  it("names every field where a firm quote and the anchor's copy disagree", () => {
+    const raw = fixture("sep38-quote-deposit.json") as Record<string, unknown>;
+    const q = fromSep38Quote(parseSep38Quote(raw), "testanchor.stellar.org");
+    const changed = fromSep38Quote(
+      parseSep38Quote({
+        ...raw,
+        id: "another",
+        buy_amount: "3.9",
+        total_price: "1.3",
+        fee: { total: "1.10", asset: "iso4217:USD" },
+        expires_at: "2026-12-06T11:59:00Z",
+      }),
+      "testanchor.stellar.org",
+    );
+    expect(quoteDifferences(q, changed)).toEqual(["provider_quote_id", "buy_amount", "total_price", "fee", "expires_at"]);
+  });
+
   it("parses /prices", () => {
     const prices = parseSep38Prices(fixture("sep38-prices.json"));
     expect(prices.buy_assets.find((a) => a.asset === USDC)?.decimals).toBe(7);
@@ -125,6 +152,16 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(transaction.amount_in_asset).toBe("iso4217:USD");
     const reused = fixture("sep24-quote-reused.json") as { status: number };
     expect(reused.status).toBe(400);
+  });
+
+  it("reads from SEP-24 /info whether a deposit or withdraw can take a quote_id", () => {
+    const info = fixture("sep24-info.json") as Parameters<typeof sep24QuoteRefusal>[0];
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "deposit", "USDC")).toBeNull();
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "withdraw", "XLM")).toBeNull();
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "deposit", "EURC")).toMatch(/doesn't offer EURC for deposit/);
+    const refusing = { ...info, withdraw: { USDC: { enabled: true, quotes_supported: false } } };
+    expect(sep24QuoteRefusal(refusing, "testanchor.stellar.org", "withdraw", "USDC")).toMatch(/USDC withdraws don't take quotes/);
+    expect(sep24QuoteRefusal({ deposit: { USDC: { enabled: false } } }, "testanchor.stellar.org", "deposit", "USDC")).toMatch(/doesn't offer USDC/);
   });
 
   it("rejects responses that aren't what SEP-38 says", () => {

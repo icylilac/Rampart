@@ -603,6 +603,20 @@ describe("passing the quote to an anchor's SEP-24 flow", () => {
     expect(anchor.state.interactiveRequests[before].quote_id).toBeUndefined();
   });
 
+  it("refuses an indicative quote turned firm after it was bound, before asking the anchor about the forged id", async () => {
+    const { wallet, session } = await depositWithQuote();
+    await db().sessionQuote.update({
+      where: { sessionId: session.id },
+      data: { type: "FIRM", providerQuoteId: "forged", expiresAt: new Date(Date.now() + 3600_000) },
+    });
+    const [reads, interactive] = [anchor.state.quoteReads.length, anchor.state.interactiveRequests.length];
+    const res = await signIn(wallet, session);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe("quote_altered");
+    expect(anchor.state.quoteReads.length).toBe(reads);
+    expect(anchor.state.interactiveRequests.length).toBe(interactive);
+  });
+
   it("refuses to sign in with a quote altered since it was selected, before contacting the anchor", async () => {
     const { wallet, session } = await depositWithQuote();
     await db().sessionQuote.update({ where: { sessionId: session.id }, data: { sellAsset: "iso4217:CAD" } });

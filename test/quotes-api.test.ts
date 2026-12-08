@@ -183,6 +183,94 @@ describe("listing quotes", () => {
   });
 });
 
+// ------------------------------------------------------------------ pairs
+
+describe("listing the pairs that can be quoted", () => {
+  let f: Fixture;
+  beforeAll(async () => {
+    f = await makeProject();
+  });
+
+  type Pair = { provider: string; anchor_domain: string | null; direction: string; asset: string; fiat_currency: string; sell_asset: string; buy_asset: string; quote_id_supported: boolean; note: string | null };
+  async function pairs(key: string, query: Record<string, string> = {}) {
+    const res = await app.inject({ method: "GET", url: `/v1/quotes/pairs?${new URLSearchParams(query)}`, headers: auth(key) });
+    return { status: res.statusCode, body: res.json() as { object: string; data: Pair[]; errors: { code: string; anchor_domain: string | null }[] } & ErrorBody };
+  }
+
+  it("gives test keys the sandbox's pairs", async () => {
+    const { status, body } = await pairs(f.testKey);
+    expect(status).toBe(200);
+    expect(body.object).toBe("list");
+    expect(body.data).toHaveLength(8);
+    expect(body.data.every((p) => p.provider === "SANDBOX" && p.quote_id_supported)).toBe(true);
+    expect(body.data).toContainEqual(expect.objectContaining({ direction: "ON", asset: "USDC", fiat_currency: "USD", sell_asset: "iso4217:USD", buy_asset: USDC }));
+  });
+
+  it("lists testanchor's pairs from its SEP-38 /info, each taking a quote_id in SEP-24", async () => {
+    const { status, body } = await pairs(f.liveKey);
+    expect(status).toBe(200);
+    expect(body.errors).toEqual([]);
+    // USDC and XLM (SRT isn't an asset sessions take) against USD and CAD, both ways.
+    expect(body.data).toHaveLength(8);
+    expect(body.data.map((p) => `${p.direction} ${p.asset}/${p.fiat_currency}`).sort()).toEqual([
+      "OFF USDC/CAD",
+      "OFF USDC/USD",
+      "OFF XLM/CAD",
+      "OFF XLM/USD",
+      "ON USDC/CAD",
+      "ON USDC/USD",
+      "ON XLM/CAD",
+      "ON XLM/USD",
+    ]);
+    expect(body.data).toContainEqual({
+      object: "quote_pair",
+      provider: "ANCHOR",
+      anchor_domain: ANCHOR_DOMAIN,
+      direction: "OFF",
+      asset: "XLM",
+      fiat_currency: "USD",
+      sell_asset: "stellar:native",
+      buy_asset: "iso4217:USD",
+      quote_id_supported: true,
+      note: null,
+    });
+  });
+
+  it("says which pairs' quotes can't reach SEP-24, and why", async () => {
+    const info = anchor.state.sep24Info;
+    anchor.state.sep24Info = { ...info, deposit: { USDC: { enabled: true, quotes_supported: false } } };
+    try {
+      const { body } = await pairs(f.liveKey);
+      const onUsdc = body.data.find((p) => p.direction === "ON" && p.asset === "USDC" && p.fiat_currency === "USD")!;
+      expect(onUsdc).toMatchObject({ quote_id_supported: false, note: expect.stringMatching(/USDC deposits don't take quotes/) });
+      const onXlm = body.data.find((p) => p.direction === "ON" && p.asset === "XLM")!;
+      expect(onXlm).toMatchObject({ quote_id_supported: false, note: expect.stringMatching(/doesn't offer native for deposit/) });
+      expect(body.data.filter((p) => p.direction === "OFF").every((p) => p.quote_id_supported)).toBe(true);
+    } finally {
+      anchor.state.sep24Info = info;
+    }
+  });
+
+  it("lists an anchor without a quote server, or one not allowed, under errors", async () => {
+    anchor.state.quoteServer = false;
+    try {
+      const { status, body } = await pairs(f.liveKey);
+      expect(status).toBe(200);
+      expect(body.data).toEqual([]);
+      expect(body.errors).toEqual([expect.objectContaining({ code: "anchor_quotes_not_supported", anchor_domain: ANCHOR_DOMAIN })]);
+    } finally {
+      anchor.state.quoteServer = true;
+    }
+    const other = await pairs(f.liveKey, { anchor_domain: "anchor.example.com" });
+    expect(other.body.errors).toEqual([expect.objectContaining({ code: "anchor_not_allowed", anchor_domain: "anchor.example.com" })]);
+  });
+
+  it("needs an API key", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/quotes/pairs" });
+    expect(res.statusCode).toBe(401);
+  });
+});
+
 // ------------------------------------------------------------------ selecting
 
 describe("selecting a quote", () => {

@@ -877,11 +877,11 @@ Postgres database, both on free plans:
 | `pnpm run project:create --name ... [--webhook-url ...]` | Create a project with live and test keys and a webhook secret |
 | `pnpm run typecheck` / `pnpm test` | TypeScript check / tests (integration tests use `TEST_DATABASE_URL`, or start an embedded Postgres if unset) |
 | `RAMPART_TESTNET=1 pnpm test test/testnet-sponsorship.test.ts` | Sponsored onboarding and a SEP-24 deposit on the real testnet, with Friendbot and testanchor.stellar.org, plus the refusals there |
-| `RAMPART_TESTNET=1 pnpm test test/testnet-quotes.test.ts` | Quotes from testanchor.stellar.org: an indicative price, a firm quote at sign-in, and its `quote_id` on the anchor's SEP-24 deposit, plus the refusals |
+| `RAMPART_TESTNET=1 pnpm test test/testnet-quotes.test.ts` | Quotes from testanchor.stellar.org: its quote pairs, an indicative price, a firm quote at sign-in, and its `quote_id` on the anchor's SEP-24 deposit, plus the refusals |
 | `pnpm run sdk:build` / `pnpm run sdk:test` | Build / test the SDK |
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |
-| `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes and an indicative price |
+| `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes, which pairs' `quote_id` reaches SEP-24, and an indicative price |
 | `pnpm run receipt:check <C…> <session id \| tx hash \| receipt id \| wallet> [TESTNET\|PUBLIC]` | Read on-chain receipts and confirm their delivery transactions (no key needed); a wallet lists its receipts from the contract's events |
 | `cd contracts && cargo test` | Contract tests (`stellar contract build` for the WASM) |
 
@@ -905,6 +905,14 @@ SEP-38 server:   https://testanchor.stellar.org/sep38
   quotes         stellar:native
   quotes         iso4217:USD (countries US, via WIRE)
   quotes         iso4217:CAD (countries CA, via WIRE)
+  quote_id       deposit  USDC/USD  passed to SEP-24
+  quote_id       withdraw USDC/USD  passed to SEP-24
+  quote_id       deposit  USDC/CAD  passed to SEP-24
+  quote_id       withdraw USDC/CAD  passed to SEP-24
+  quote_id       deposit  XLM/USD   passed to SEP-24
+  quote_id       withdraw XLM/USD   passed to SEP-24
+  quote_id       deposit  XLM/CAD   passed to SEP-24
+  quote_id       withdraw XLM/CAD   passed to SEP-24
 Indicative:      10 iso4217:USD → 8.8235 stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
                  price 1.0200034, total price 1.1333371111, fee 1 iso4217:USD
 ```

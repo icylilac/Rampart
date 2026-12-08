@@ -7,6 +7,7 @@ import { Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
  * without the network: stellar.toml, SEP-10, SEP-24 and SEP-38, answering
  * with the responses recorded in test/fixtures/testanchor. Install it with
  * vi.stubGlobal("fetch", anchor.fetch). Each test can change what it says.
+ * Firm quotes it gives can be read back with GET /sep38/quote/:id.
  */
 
 const fixtures = join(__dirname, "fixtures", "testanchor");
@@ -27,6 +28,12 @@ export function fakeAnchor() {
     price: null as ((query: URLSearchParams) => { status: number; body: unknown }) | null,
     /** POST /quote answers; by default a firm quote for exactly what was asked. */
     quote: null as ((body: Json) => { status: number; body: unknown }) | null,
+    /** GET /quote/:id answers; by default the quote as POST /quote gave it, or 404. */
+    readBack: null as ((id: string, issued: Json | undefined) => { status: number; body: unknown }) | null,
+    /** Every firm quote given, by id, as GET /quote/:id returns it. */
+    issued: new Map<string, Json>(),
+    /** Every GET /quote/:id asked, in order. */
+    quoteReads: [] as string[],
     /** Every POST /quote body and interactive request body, in order. */
     quoteRequests: [] as Json[],
     interactiveRequests: [] as Json[],
@@ -95,16 +102,28 @@ export function fakeAnchor() {
       case "POST /sep38/quote": {
         if (init?.headers && !(init.headers as Record<string, string>).Authorization) return json(403, { error: "authentication required" });
         state.quoteRequests.push(body);
-        if (state.quote) {
-          const r = state.quote(body);
-          return json(r.status, r.body);
-        }
-        return json(201, firm(body));
+        const r = state.quote ? state.quote(body) : { status: 201, body: firm(body) };
+        const given = r.body as Json | null;
+        if (r.status < 300 && given && typeof given.id === "string") state.issued.set(given.id, given);
+        return json(r.status, r.body);
       }
       case "POST /sep24/transactions/deposit/interactive":
       case "POST /sep24/transactions/withdraw/interactive":
         state.interactiveRequests.push(body);
         return json(200, { type: "interactive_customer_info_needed", url: `https://${ANCHOR_DOMAIN}/interactive?n=${state.interactiveRequests.length}`, id: "tx-1" });
+    }
+    const read = /^\/sep38\/quote\/([^/]+)$/.exec(url.pathname);
+    if ((init?.method ?? "GET") === "GET" && read) {
+      const id = decodeURIComponent(read[1]);
+      state.quoteReads.push(id);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (!headers.Authorization) return json(403, { error: "authentication required" });
+      if (state.readBack) {
+        const r = state.readBack(id, state.issued.get(id));
+        return json(r.status, r.body);
+      }
+      const issued = state.issued.get(id);
+      return issued ? json(200, issued) : json(404, { error: "quote not found" });
     }
     return json(404, { error: `no fake for ${url.pathname}` });
   };

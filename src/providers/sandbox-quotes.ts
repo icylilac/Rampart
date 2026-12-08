@@ -9,10 +9,11 @@ import {
   stellarAssetId,
   toUnits,
   type NormalizedQuote,
+  type QuotePair,
   type QuoteType,
 } from "../domain/quote";
 import { badRequest } from "../lib/errors";
-import type { AssetRef } from "../stellar/network";
+import { resolveAsset, type AssetRef } from "../stellar/network";
 
 /**
  * Rampart's sandbox quotes, for test mode: fixed rates and a fixed fee, so
@@ -48,6 +49,25 @@ function usdRate(key: string): bigint {
   const rate = SANDBOX_USD_RATES[key];
   if (!rate) throw badRequest("unsupported_quote_pair", `The sandbox doesn't quote ${key}. It quotes USDC and XLM against USD and EUR.`);
   return toUnits(rate);
+}
+
+export const SANDBOX_QUOTE_ASSETS = ["USDC", "XLM"] as const;
+export const SANDBOX_QUOTE_FIAT = ["USD", "EUR"] as const;
+
+/** Every pair the sandbox quotes: USDC and XLM against USD and EUR, both ways. Its bound quotes are always used. */
+export function sandboxQuotePairs(): QuotePair[] {
+  const pairs: QuotePair[] = [];
+  for (const code of SANDBOX_QUOTE_ASSETS) {
+    const crypto = stellarAssetId(resolveAsset(code));
+    for (const currency of SANDBOX_QUOTE_FIAT) {
+      const fiat = fiatAssetId(currency);
+      for (const direction of ["ON", "OFF"] as const) {
+        const [sell_asset, buy_asset] = direction === "ON" ? [fiat, crypto] : [crypto, fiat];
+        pairs.push({ provider: "SANDBOX", anchor_domain: null, direction, asset: code, fiat_currency: currency, sell_asset, buy_asset, quote_id_supported: true, note: null });
+      }
+    }
+  }
+  return pairs;
 }
 
 /** When a firm quote asked for at `now` expires: the same for every request in one 5-minute window. */

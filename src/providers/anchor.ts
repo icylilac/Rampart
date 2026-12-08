@@ -11,7 +11,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
-import type { NormalizedQuote } from "../domain/quote";
+import { quoteDifferences, type NormalizedQuote } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
@@ -212,7 +212,8 @@ export class AnchorProvider implements RampProvider {
   /**
    * The firm quote to start the SEP-24 flow with, now that the wallet has a
    * SEP-10 token: the bound quote if it is already firm, otherwise a new
-   * POST /quote for the bound pair and amount, checked by `intent.accept`.
+   * POST /quote for the bound pair and amount, checked by `intent.accept`
+   * and confirmed against the anchor's own copy (GET /quote/:id).
    * Never throws: when there is no quote to pass, the outcome says why and
    * the flow starts without one.
    */
@@ -236,7 +237,26 @@ export class AnchorProvider implements RampProvider {
     } catch (e) {
       return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
     }
+    const unconfirmed = await this.confirmFirmQuote(support.client, firm, token, anchor.domain);
+    if (unconfirmed) return none(unconfirmed);
     return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * Reads a firm quote back from the anchor (SEP-38 GET /quote/:id) and
+   * compares it field by field with the copy Rampart holds, so the id passed
+   * into SEP-24 names exactly the quote that was checked. Returns why it
+   * can't be confirmed, or null when it is.
+   */
+  private async confirmFirmQuote(client: Sep38Client, firm: NormalizedQuote, token: string, domain: string): Promise<string | null> {
+    let stored: NormalizedQuote;
+    try {
+      stored = fromSep38Quote(await client.getQuote(firm.provider_quote_id!, token), domain);
+    } catch (e) {
+      return `${domain} couldn't confirm its firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`;
+    }
+    const differ = quoteDifferences(firm, stored);
+    return differ.length ? `${domain}'s copy of its firm quote differs in ${differ.join(", ")}.` : null;
   }
 
   /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow, with the bound quote's id when the anchor takes it. */

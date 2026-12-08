@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { canonicalAmount, directionOf, fiatAssetId, parseAssetId, quoteDifferences, sameAmount, stellarAssetId, toUnits } from "../src/domain/quote";
 import { ApiError } from "../src/lib/errors";
-import { parseStellarToml } from "../src/providers/anchor";
+import { parseStellarToml, sep24QuoteRefusal } from "../src/providers/anchor";
 import {
   fromSep38Price,
   fromSep38Quote,
@@ -152,6 +152,16 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(transaction.amount_in_asset).toBe("iso4217:USD");
     const reused = fixture("sep24-quote-reused.json") as { status: number };
     expect(reused.status).toBe(400);
+  });
+
+  it("reads from SEP-24 /info whether a deposit or withdraw can take a quote_id", () => {
+    const info = fixture("sep24-info.json") as Parameters<typeof sep24QuoteRefusal>[0];
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "deposit", "USDC")).toBeNull();
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "withdraw", "XLM")).toBeNull();
+    expect(sep24QuoteRefusal(info, "testanchor.stellar.org", "deposit", "EURC")).toMatch(/doesn't offer EURC for deposit/);
+    const refusing = { ...info, withdraw: { USDC: { enabled: true, quotes_supported: false } } };
+    expect(sep24QuoteRefusal(refusing, "testanchor.stellar.org", "withdraw", "USDC")).toMatch(/USDC withdraws don't take quotes/);
+    expect(sep24QuoteRefusal({ deposit: { USDC: { enabled: false } } }, "testanchor.stellar.org", "deposit", "USDC")).toMatch(/doesn't offer USDC/);
   });
 
   it("rejects responses that aren't what SEP-38 says", () => {

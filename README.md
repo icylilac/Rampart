@@ -164,7 +164,9 @@ against Rampart without moving money.
 
 - **Built:** pre-flight checks, Stripe, MoonPay and SEP-24 adapters, the session
   API, webhooks in and out, the reconciler, test mode, the SDK, Docker, the
-  receipts contract (live on testnet), sponsored onboarding and SEP-38 quotes.
+  receipts contract (live on testnet), sponsored onboarding and SEP-38 quotes
+  (with the quotable pairs per anchor, and firm quotes confirmed with the
+  anchor before their `quote_id` goes into SEP-24).
 - **Next:** quote comparison across Stripe and MoonPay, more providers and anchor
   protocols (Transak, SEP-6, SEP-31), an operator dashboard and mainnet receipts.
 

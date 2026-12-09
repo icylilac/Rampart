@@ -60,6 +60,12 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(toml.ANCHOR_QUOTE_SERVER).toBe("https://testanchor.stellar.org/sep38");
   });
 
+  it("finds the SEP-6 transfer server and the SEP-12 KYC server too", () => {
+    const toml = parseStellarToml(readFileSync(join(dir, "stellar.toml"), "utf8"));
+    expect(toml.TRANSFER_SERVER).toBe("https://testanchor.stellar.org/sep6");
+    expect(toml.KYC_SERVER).toBe("https://testanchor.stellar.org/sep12");
+  });
+
   it("parses /info: Stellar assets and fiat with delivery methods", () => {
     const info = parseSep38Info(fixture("sep38-info.json"));
     const ids = info.assets.map((a) => a.asset);

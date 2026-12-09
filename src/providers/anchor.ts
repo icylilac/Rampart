@@ -36,7 +36,14 @@ export type AnchorInfo = {
   signingKey: string;
   /** SEP-38 quote server (ANCHOR_QUOTE_SERVER), when the anchor publishes one. */
   quoteServer: string | null;
+  /** SEP-6 transfer server (TRANSFER_SERVER), for non-interactive deposits and withdrawals. */
+  sep6Server?: string | null;
+  /** SEP-12 KYC server (KYC_SERVER), where SEP-6 customer information goes; SEP-12 falls back to the SEP-6 server without one. */
+  kycServer?: string | null;
 };
+
+/** How an anchor ramp runs: SEP-24's interactive popup, or SEP-6's API-only flow. */
+export type AnchorFlow = "sep24" | "sep6";
 
 type Sep24Transaction = {
   id: string;
@@ -52,7 +59,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -97,7 +104,8 @@ export class AnchorProvider implements RampProvider {
     };
   }
 
-  async discover(domain: string): Promise<AnchorInfo> {
+  /** SEP-1 discovery. The flow decides which transfer server the anchor must publish: SEP-24's (default) or SEP-6's. */
+  async discover(domain: string, flow: AnchorFlow = "sep24"): Promise<AnchorInfo> {
     const normalized = domain.trim().toLowerCase();
     if (!anchorDomains().includes(normalized)) {
       throw badRequest("anchor_not_allowed", `Anchor ${domain} is not on this deployment's ANCHOR_DOMAINS allowlist.`);
@@ -105,15 +113,24 @@ export class AnchorProvider implements RampProvider {
     const res = await this.fetchImpl(`https://${normalized}/.well-known/stellar.toml`);
     if (!res.ok) throw upstream("anchor_toml_unavailable", `Could not load stellar.toml from ${normalized}.`);
     const toml = parseStellarToml(await res.text());
-    if (!toml.TRANSFER_SERVER_SEP0024 || !toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
+    if (!toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
+      throw upstream(flow === "sep6" ? "anchor_not_sep6" : "anchor_not_sep24", `${normalized} does not publish a SEP-10 endpoint and signing key.`);
+    }
+    if (flow === "sep24" && !toml.TRANSFER_SERVER_SEP0024) {
       throw upstream("anchor_not_sep24", `${normalized} does not publish SEP-24 and SEP-10 endpoints.`);
     }
+    if (flow === "sep6" && !toml.TRANSFER_SERVER) {
+      throw upstream("anchor_not_sep6", `${normalized} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
+    }
+    const trim = (v: string | undefined) => (v ? v.replace(/\/+$/, "") : null);
     return {
       domain: normalized,
-      transferServer: toml.TRANSFER_SERVER_SEP0024.replace(/\/+$/, ""),
+      transferServer: trim(toml.TRANSFER_SERVER_SEP0024) ?? "",
       webAuthEndpoint: toml.WEB_AUTH_ENDPOINT,
       signingKey: toml.SIGNING_KEY,
-      quoteServer: toml.ANCHOR_QUOTE_SERVER ? toml.ANCHOR_QUOTE_SERVER.replace(/\/+$/, "") : null,
+      quoteServer: trim(toml.ANCHOR_QUOTE_SERVER),
+      sep6Server: trim(toml.TRANSFER_SERVER),
+      kycServer: trim(toml.KYC_SERVER),
     };
   }
 

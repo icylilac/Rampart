@@ -14,6 +14,7 @@ import {
   refreshSession,
   sessionEvents,
   submitAnchorAuth,
+  submitCustomerInfo,
   submitTransaction,
 } from "./engine/sessions";
 import { requireApiKey, requireClientSecret } from "./http/auth";
@@ -165,6 +166,15 @@ const receiptsQuery = z
   .strict();
 
 const signedXdrBody = z.object({ signed_xdr: z.string().min(1) }).strict();
+
+/** SEP-9 customer fields for a SEP-6 anchor: passed through to its SEP-12 server, never stored. */
+const customerInfoBody = z
+  .object({
+    fields: z
+      .record(z.string().regex(/^[a-z0-9_.]{1,64}$/, "SEP-9 field names are lower case, like first_name or bank_account_number."), z.string().max(1000))
+      .refine((f) => Object.keys(f).length > 0 && Object.keys(f).length <= 50, "Give between 1 and 50 fields."),
+  })
+  .strict();
 const idParams = z.object({ id: z.string().uuid() });
 
 // ------------------------------------------------------------------ server
@@ -391,6 +401,13 @@ export function buildServer(): FastifyInstance {
       return serializeSession(await submitAnchorAuth(await getSession(caller, id), signed_xdr));
     });
 
+    app.post("/v1/sessions/:id/anchor/customer", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const { fields } = customerInfoBody.parse(request.body);
+      return serializeSession(await submitCustomerInfo(await getSession(caller, id), fields));
+    });
+
     app.post("/v1/sessions/:id/transactions", async (request) => {
       const caller = await requireApiKey(request);
       const { id } = idParams.parse(request.params);
@@ -479,6 +496,15 @@ export function buildServer(): FastifyInstance {
         const { id } = idParams.parse(request.params);
         const { signed_xdr } = signedXdrBody.parse(request.body);
         return serializeSession(await submitAnchorAuth(await requireClientSecret(request, id), signed_xdr));
+      }),
+    );
+
+    app.post(
+      "/v1/client/sessions/:id/anchor/customer",
+      clientRoute(async (request) => {
+        const { id } = idParams.parse(request.params);
+        const { fields } = customerInfoBody.parse(request.body);
+        return serializeSession(await submitCustomerInfo(await requireClientSecret(request, id), fields));
       }),
     );
 

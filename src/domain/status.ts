@@ -20,7 +20,7 @@ const RANK: Record<SessionStatus, number> = {
   REFUNDED: 10,
 };
 
-export type UpdateSource = "create" | "webhook" | "poll" | "submit" | "expire" | "auth";
+export type UpdateSource = "create" | "webhook" | "poll" | "submit" | "expire" | "auth" | "customer";
 
 /**
  * Whether a session may move from `from` to `to`.

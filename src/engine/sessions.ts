@@ -423,6 +423,14 @@ export async function submitAnchorAuth(session: RampSession, signedXdr: string):
   return (await applyUpdate(session.id, update, "auth", "SEP-10 challenge signed")).session;
 }
 
+/** SEP-6: the customer's SEP-9 fields for the anchor, then the deposit or withdrawal asked for again. */
+export async function submitCustomerInfo(session: RampSession, fields: Record<string, string>): Promise<RampSession> {
+  if (session.provider !== "ANCHOR") throw badRequest("no_pending_customer_info", "This session is not waiting for customer information.");
+  const { anchorProvider } = await import("../providers/registry");
+  const update = await anchorProvider().provideCustomerInfo(withSecrets(session), fields);
+  return (await applyUpdate(session.id, update, "customer", "customer information sent to the anchor")).session;
+}
+
 /** The wallet signed the payment the provider asked for (off-ramp). */
 export async function submitTransaction(session: RampSession, signedXdr: string): Promise<RampSession> {
   const p = providerFor(session.provider);

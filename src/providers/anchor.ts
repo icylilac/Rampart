@@ -452,6 +452,34 @@ export class AnchorProvider implements RampProvider {
     return this.toUpdate(session, tx);
   }
 
+  /**
+   * Sends the customer's SEP-9 fields to the anchor's SEP-12 server (PUT
+   * /customer, form-encoded, with the SEP-10 token), then asks for the SEP-6
+   * deposit or withdrawal again. Rampart passes the fields through and keeps
+   * none of them.
+   */
+  async provideCustomerInfo(session: SessionContext, fields: Record<string, string>): Promise<StatusUpdate> {
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
+    const token = session.secrets.sep10Token;
+    if (meta.anchorFlow !== "sep6" || !meta.anchor || !token || (session.nextAction as NextAction | null)?.type !== "provide_customer_info") {
+      throw badRequest("no_pending_customer_info", "This session is not waiting for customer information.");
+    }
+    const server = meta.anchor.kycServer ?? meta.anchor.sep6Server;
+    if (!server) throw upstream("anchor_no_kyc_server", `${meta.anchor.domain} publishes no KYC_SERVER.`);
+    const form = new URLSearchParams({ account: session.walletAddress });
+    for (const [k, v] of Object.entries(fields)) form.set(k, v);
+    const res = await this.fetchImpl(`${server}/customer`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Bearer ${token}` },
+      body: form.toString(),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw badRequest("anchor_customer_rejected", body.error ?? `${meta.anchor.domain} refused the customer information (HTTP ${res.status}).`);
+    }
+    return this.sep6Request(meta.anchor, session, token);
+  }
+
   /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
   private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
     const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);

@@ -147,6 +147,15 @@ export class Rampart {
     submitAnchorAuth: (id: string, signedXdr: string): Promise<RampSession> =>
       request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/anchor/auth`, { body: { signed_xdr: signedXdr } }),
 
+    /**
+     * SEP-6: send the customer's SEP-9 fields (next_action:
+     * provide_customer_info, which lists them). Rampart passes them to the
+     * anchor's SEP-12 server, keeps none of them, and asks for the deposit or
+     * withdrawal again.
+     */
+    provideCustomerInfo: (id: string, fields: Record<string, string>): Promise<RampSession> =>
+      request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/anchor/customer`, { body: { fields } }),
+
     /** Submit the wallet-signed payment (next_action: sign_payment). */
     submitTransaction: (id: string, signedXdr: string): Promise<RampSession> =>
       request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/transactions`, { body: { signed_xdr: signedXdr } }),

@@ -132,4 +132,15 @@ describe("comparing routes", () => {
     expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe("quote_provider_mismatch");
   });
+
+  it("lists the card providers' pairs, which never carry a quote id", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/quotes/pairs", headers: { authorization: `Bearer ${liveKey}` } });
+    const pairs = res.json().data as { provider: string; direction: string; asset: string; fiat_currency: string; quote_id_supported: boolean; note: string | null }[];
+    const stripe = pairs.filter((p) => p.provider === "STRIPE");
+    expect(stripe.every((p) => p.direction === "ON" && !p.quote_id_supported)).toBe(true);
+    expect(stripe.map((p) => `${p.asset}/${p.fiat_currency}`).sort()).toEqual(["USDC/EUR", "USDC/USD", "XLM/EUR", "XLM/USD"]);
+    const moonpaySell = pairs.find((p) => p.provider === "MOONPAY" && p.direction === "OFF");
+    expect(moonpaySell?.note).toMatch(/fixed crypto amount/);
+    expect(pairs.some((p) => p.provider === "ANCHOR")).toBe(true);
+  });
 });

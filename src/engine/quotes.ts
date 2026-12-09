@@ -273,9 +273,50 @@ export async function listQuotes(caller: Caller, req: QuoteRequest, now = new Da
 }
 
 /**
+ * A card provider's pairs, from what it ramps: each asset against each fiat
+ * currency, in each direction it supports. Their quotes compare routes but
+ * never carry into the checkout, which prices again.
+ */
+export function cardQuotePairs(): QuotePair[] {
+  const pairs: QuotePair[] = [];
+  for (const p of quotingProviders()) {
+    const caps = p.capabilities();
+    if (!caps.enabled) continue;
+    for (const code of caps.assets) {
+      let crypto: string;
+      try {
+        crypto = stellarAssetId(resolveAsset(code));
+      } catch {
+        continue;
+      }
+      for (const currency of caps.fiat) {
+        for (const direction of caps.directions) {
+          const fiat = fiatAssetId(currency);
+          const [sell_asset, buy_asset] = direction === "ON" ? [fiat, crypto] : [crypto, fiat];
+          const fixedCrypto = direction === "OFF" && p.id === "MOONPAY" ? " MoonPay prices sells for a fixed crypto amount only." : "";
+          pairs.push({
+            provider: p.id as QuoteProvider,
+            anchor_domain: null,
+            direction,
+            asset: code,
+            fiat_currency: currency,
+            sell_asset,
+            buy_asset,
+            quote_id_supported: false,
+            note: `${p.id} prices again at checkout: its quote is for comparing routes.${fixedCrypto}`,
+          });
+        }
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
  * The pairs the caller can get quotes for: the sandbox's with a test key,
  * otherwise those of every allowed anchor (or just `anchorDomain`) with a
- * SEP-38 quote server. Anchors that can't say are listed under `errors`.
+ * SEP-38 quote server, then every configured card provider's (unless an
+ * anchor is named). Anchors that can't say are listed under `errors`.
  */
 export async function listQuotePairs(caller: Caller, req: { anchorDomain?: string } = {}): Promise<{ data: (QuotePair & { object: "quote_pair" })[]; errors: QuoteError[] }> {
   const tag = (p: QuotePair) => ({ object: "quote_pair" as const, ...p });
@@ -294,6 +335,7 @@ export async function listQuotePairs(caller: Caller, req: { anchorDomain?: strin
       errors.push({ provider: "ANCHOR", anchor_domain: domain, code: e.code, message: e.message });
     }
   }
+  if (!req.anchorDomain) data.push(...cardQuotePairs().map(tag));
   return { data, errors };
 }
 

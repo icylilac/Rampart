@@ -2,7 +2,8 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetConfig } from "../src/config";
 import { fromTransak } from "../src/domain/status";
-import { TransakProvider, transakUpdate } from "../src/providers/transak";
+import { TransakProvider, TransakTokens, transakUpdate } from "../src/providers/transak";
+import type { SessionContext } from "../src/providers/types";
 import { usdc } from "../src/stellar/network";
 
 const ENV = { TRANSAK_API_KEY: "tk_test_key", TRANSAK_API_SECRET: "tk_test_secret" };
@@ -107,5 +108,76 @@ describe("Transak orders as session updates", () => {
   it("says why an order failed, and keeps the widget open while it waits", () => {
     expect(transakUpdate({ id: "o", status: "CANCELLED", statusReason: "Card declined" }).failureReason).toBe("Card declined");
     expect(transakUpdate({ id: "o", status: "AWAITING_PAYMENT_FROM_USER" }).nextAction).toBeUndefined();
+  });
+});
+
+type Call = { url: string; init?: RequestInit };
+function transakApi(routes: Record<string, (call: Call) => { status?: number; body: unknown }>) {
+  const calls: Call[] = [];
+  const fetchImpl = async (url: string, init?: RequestInit) => {
+    const call = { url, init };
+    calls.push(call);
+    const route = routes[`${init?.method ?? "GET"} ${new URL(url).pathname}`];
+    const a = route ? route(call) : { status: 404, body: { error: { message: "no route" } } };
+    return new Response(JSON.stringify(a.body), { status: a.status ?? 200, headers: { "content-type": "application/json" } });
+  };
+  return { calls, fetchImpl };
+}
+
+const header = (c: Call, name: string) => (c.init?.headers as Record<string, string> | undefined)?.[name];
+
+describe("Transak access token", () => {
+  it("is fetched with the secret, kept, and fetched again near expiry", async () => {
+    let n = 0;
+    const api = transakApi({ "POST /partners/api/v2/refresh-token": () => ({ body: { data: { accessToken: `tok_${++n}`, expiresAt: 2_000_000 } } }) });
+    const tokens = new TransakTokens(api.fetchImpl);
+    expect(await tokens.get({ now: 1_000_000_000 })).toBe("tok_1");
+    expect(await tokens.get({ now: 1_000_000_000 })).toBe("tok_1");
+    expect(api.calls).toHaveLength(1);
+    expect(header(api.calls[0], "api-secret")).toBe("tk_test_secret");
+    expect(JSON.parse(String(api.calls[0].init?.body))).toEqual({ apiKey: "tk_test_key" });
+    // Inside the five-minute margin before expiresAt (2,000,000 s).
+    expect(await tokens.get({ now: 2_000_000_000 - 60_000 })).toBe("tok_2");
+  });
+
+  it("shares one refresh between concurrent callers", async () => {
+    const api = transakApi({ "POST /partners/api/v2/refresh-token": () => ({ body: { data: { accessToken: "tok", expiresAt: 9_999_999_999 } } }) });
+    const tokens = new TransakTokens(api.fetchImpl);
+    await Promise.all([tokens.get(), tokens.get(), tokens.get()]);
+    expect(api.calls).toHaveLength(1);
+  });
+
+  it("says so when Transak refuses the secret", async () => {
+    const api = transakApi({ "POST /partners/api/v2/refresh-token": () => ({ status: 401, body: { error: { message: "Invalid api secret" } } }) });
+    await expect(new TransakTokens(api.fetchImpl).get()).rejects.toMatchObject({ code: "transak_auth_failed", message: "Invalid api secret" });
+  });
+});
+
+describe("polling a Transak order", () => {
+  const session = (providerRef: string | null) => ({ providerRef }) as unknown as SessionContext;
+
+  it("reads the order with the access token", async () => {
+    const api = transakApi({
+      "POST /partners/api/v2/refresh-token": () => ({ body: { data: { accessToken: "tok", expiresAt: 9_999_999_999 } } }),
+      "GET /partners/api/v2/order/ord_7": () => ({ body: { data: { id: "ord_7", status: "PROCESSING", cryptoAmount: 10 } } }),
+    });
+    const update = await new TransakProvider(api.fetchImpl).poll(session("ord_7"));
+    expect(update).toMatchObject({ status: "PROCESSING", providerRef: "ord_7", cryptoAmount: 10 });
+    expect(header(api.calls[1], "access-token")).toBe("tok");
+  });
+
+  it("fetches a new token once when Transak refuses the one it has", async () => {
+    let n = 0;
+    const api = transakApi({
+      "POST /partners/api/v2/refresh-token": () => ({ body: { data: { accessToken: `tok_${++n}`, expiresAt: 9_999_999_999 } } }),
+      "GET /partners/api/v2/order/ord_8": (c) => (header(c, "access-token") === "tok_1" ? { status: 401, body: {} } : { body: { data: { id: "ord_8", status: "COMPLETED" } } }),
+    });
+    expect((await new TransakProvider(api.fetchImpl).poll(session("ord_8")))?.status).toBe("COMPLETED");
+  });
+
+  it("has nothing to read before Transak names the order", async () => {
+    const api = transakApi({});
+    expect(await new TransakProvider(api.fetchImpl).poll(session(null))).toBeNull();
+    expect(api.calls).toHaveLength(0);
   });
 });

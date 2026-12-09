@@ -21,7 +21,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * Never includes provider secrets; the client secret only on creation.
  */
 export function serializeSession(s: RampSession, opts: { clientSecret?: string } = {}) {
-  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta; quote?: SessionQuoteSummary };
+  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta; quote?: SessionQuoteSummary; anchorFlow?: "sep24" | "sep6" };
   return {
     id: s.id,
     object: "ramp_session" as const,
@@ -37,6 +37,7 @@ export function serializeSession(s: RampSession, opts: { clientSecret?: string }
     crypto_amount: dec(s.cryptoAmount),
     external_reference: s.externalReference,
     anchor_domain: s.anchorDomain,
+    anchor_flow: s.provider === "ANCHOR" ? (meta.anchorFlow ?? "sep24") : null,
     next_action: (s.nextAction ?? { type: "none" }) as NextAction,
     stellar_tx_hash: s.stellarTxHash,
     onchain_verified: s.onchainVerified,

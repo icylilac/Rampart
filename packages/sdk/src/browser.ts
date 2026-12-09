@@ -146,6 +146,10 @@ export class RampRunner {
         const signed = await this.sign(action.xdr, action.network_passphrase);
         return request(this.opts, "POST", `v1/client/sessions/${id}/transactions`, { body: { signed_xdr: signed } });
       }
+      // SEP-6 asks the user for something only your page can show: bank details to pay into, or a
+      // form for the anchor's customer fields. Handle them in onAction; the runner keeps polling meanwhile.
+      case "deposit_instructions":
+      case "provide_customer_info":
       case "none":
         return null;
     }

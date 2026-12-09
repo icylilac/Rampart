@@ -46,6 +46,16 @@ export type NextAction =
       memo: string | null;
       memo_type: string | null;
     }
+  /** SEP-6 deposit: show the user where to send the fiat. */
+  | {
+      type: "deposit_instructions";
+      instructions: { key: string; value: string; description: string | null }[];
+      how: string | null;
+      eta_seconds: number | null;
+      message: string | null;
+    }
+  /** SEP-6: the anchor needs these SEP-9 fields (`sessions.provideCustomerInfo`), or is reviewing them. */
+  | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
   | { type: "none" };
 
 export type OnchainCheck = {
@@ -88,6 +98,8 @@ export type RampSession = {
   crypto_amount: string | null;
   external_reference: string | null;
   anchor_domain: string | null;
+  /** ANCHOR sessions: "sep24" (interactive) or "sep6" (non-interactive). Null for other providers. */
+  anchor_flow: "sep24" | "sep6" | null;
   next_action: NextAction;
   stellar_tx_hash: string | null;
   onchain_verified: boolean | null;
@@ -119,6 +131,8 @@ export type CreateSessionParams = {
   /** Your own id for this ramp. Sending the same one again returns the same session. */
   external_reference?: string;
   anchor_domain?: string;
+  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive: deposit instructions, no popup). */
+  anchor_flow?: "sep24" | "sep6";
   redirect_url?: string;
   customer_ip?: string;
   lang?: string;

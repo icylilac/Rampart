@@ -18,6 +18,17 @@ export type NextAction =
       memo: string | null;
       memo_type: string | null;
     }
+  /** SEP-6 deposit: the user sends fiat to the anchor with these details (bank account, reference, ...). */
+  | {
+      type: "deposit_instructions";
+      instructions: { key: string; value: string; description: string | null }[];
+      /** SEP-6's older free-text form, when the anchor still sends it. */
+      how: string | null;
+      eta_seconds: number | null;
+      message: string | null;
+    }
+  /** SEP-6: the anchor needs these SEP-9 customer fields first (POST /v1/sessions/:id/anchor/customer), or is reviewing them. */
+  | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
   | { type: "none" };
 
 export type CreateInput = {
@@ -31,6 +42,8 @@ export type CreateInput = {
   redirectUrl?: string;
   customerIp?: string;
   anchorDomain?: string;
+  /** Anchors: SEP-24's interactive flow (default) or SEP-6's API-only one. */
+  anchorFlow?: "sep24" | "sep6";
   lang?: string;
   /** Sandbox only: which scripted scenario to run. */
   sandboxScenario?: string;

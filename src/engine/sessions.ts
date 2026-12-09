@@ -26,6 +26,8 @@ export type CreateSessionInput = {
   cryptoAmount?: number;
   externalReference?: string;
   anchorDomain?: string;
+  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
+  anchorFlow?: "sep24" | "sep6";
   redirectUrl?: string;
   customerIp?: string;
   lang?: string;
@@ -102,6 +104,9 @@ export async function createSession(
     if (!caps.directions.includes(input.direction)) {
       throw badRequest("unsupported_direction", `${chosen} does not support ${input.direction === "ON" ? "on" : "off"}-ramps.`);
     }
+  }
+  if (input.anchorFlow && (input.provider ?? "SANDBOX") !== "ANCHOR") {
+    throw badRequest("anchor_flow_requires_anchor", "anchor_flow is only for the ANCHOR provider.");
   }
   if (caller.livemode && input.sandboxScenario) {
     throw badRequest("sandbox_requires_test_key", "sandbox_scenario is only available with an rk_test_ key.");
@@ -195,6 +200,7 @@ export async function createSession(
       redirectUrl: input.redirectUrl,
       customerIp: input.customerIp,
       anchorDomain: input.anchorDomain,
+      anchorFlow: input.anchorFlow,
       lang: input.lang,
       sandboxScenario: input.sandboxScenario,
       simulating,

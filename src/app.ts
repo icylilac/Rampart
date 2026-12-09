@@ -65,6 +65,8 @@ const createSessionBody = z
     crypto_amount: amount.optional(),
     external_reference: z.string().trim().min(1).max(200).optional(),
     anchor_domain: z.string().trim().optional(),
+    /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
+    anchor_flow: z.enum(["sep24", "sep6"]).optional(),
     redirect_url: returnUrl.optional(),
     customer_ip: z.string().ip().optional(),
     lang: z.string().trim().max(10).optional(),
@@ -334,6 +336,7 @@ export function buildServer(): FastifyInstance {
         cryptoAmount: b.crypto_amount,
         externalReference: b.external_reference,
         anchorDomain: b.anchor_domain,
+        anchorFlow: b.anchor_flow,
         redirectUrl: b.redirect_url,
         customerIp: b.customer_ip ?? request.ip,
         lang: b.lang,

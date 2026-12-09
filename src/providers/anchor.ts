@@ -222,7 +222,8 @@ export class AnchorProvider implements RampProvider {
 
   async create(input: CreateInput): Promise<CreateResult> {
     if (!input.anchorDomain) throw badRequest("anchor_domain_required", "anchor_domain is required for the ANCHOR provider.");
-    const anchor = await this.discover(input.anchorDomain);
+    const flow: AnchorFlow = input.anchorFlow ?? "sep24";
+    const anchor = await this.discover(input.anchorDomain, flow);
 
     const url = new URL(anchor.webAuthEndpoint);
     url.searchParams.set("account", input.wallet);
@@ -244,7 +245,7 @@ export class AnchorProvider implements RampProvider {
     return {
       status: "AWAITING_USER",
       providerStatus: "sep10_challenge",
-      metadata: { anchor, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
+      metadata: { anchor, anchorFlow: flow, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
       nextAction: { type: "sign_sep10_challenge", xdr: transaction, network_passphrase: passphrase },
     };
   }

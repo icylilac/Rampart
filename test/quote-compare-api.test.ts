@@ -16,6 +16,7 @@ import { ANCHOR_DOMAIN, fakeAnchor } from "./fake-anchor";
 
 const anchor = fakeAnchor();
 const ENV = { STRIPE_SECRET_KEY: "sk_test_compare", MOONPAY_PUBLISHABLE_KEY: "pk_test_compare", MOONPAY_SECRET_KEY: "sk_test_compare_mp" };
+const TRANSAK = { TRANSAK_API_KEY: "tk_compare", TRANSAK_API_SECRET: "tk_compare_secret" };
 const state = { stripeDown: false };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -35,6 +36,9 @@ async function routedFetch(input: string | URL | Request, init?: RequestInit) {
   }
   if (url.hostname === "api.moonpay.com") {
     return json(200, { baseCurrencyAmount: 95.51, quoteCurrencyAmount: 95.44, feeAmount: 3.99, extraFeeAmount: 0.5, networkFeeAmount: 0, totalAmount: 100 });
+  }
+  if (url.hostname === "api-stg.transak.com") {
+    return json(200, { response: { fiatAmount: 100, cryptoAmount: 96.12, totalFee: 3.88 } });
   }
   return anchor.fetch(input, init);
 }
@@ -142,5 +146,27 @@ describe("comparing routes", () => {
     const moonpaySell = pairs.find((p) => p.provider === "MOONPAY" && p.direction === "OFF");
     expect(moonpaySell?.note).toMatch(/fixed crypto amount/);
     expect(pairs.some((p) => p.provider === "ANCHOR")).toBe(true);
+  });
+});
+
+describe("with Transak configured", () => {
+  beforeAll(() => {
+    Object.assign(process.env, TRANSAK);
+    resetConfig();
+  });
+  afterAll(() => {
+    for (const k of Object.keys(TRANSAK)) delete process.env[k];
+    resetConfig();
+  });
+
+  it("ranks it alongside the others", async () => {
+    const { body } = await list({ direction: "ON", asset: "USDC", fiat_currency: "USD", fiat_amount: "100" });
+    expect(body.data.map((q) => q.provider)).toEqual(["ANCHOR", "STRIPE", "TRANSAK", "MOONPAY"]);
+    expect(body.errors).toEqual([]);
+  });
+
+  it("asks only Transak when named", async () => {
+    const { body } = await list({ direction: "ON", fiat_amount: "100", provider: "TRANSAK" });
+    expect(body.data.map((q) => [q.provider, q.buy_amount])).toEqual([["TRANSAK", "96.12"]]);
   });
 });

@@ -41,7 +41,8 @@ type MoonpayTx = {
 export class MoonpayProvider implements RampProvider, QuotingProvider {
   readonly id = "MOONPAY" as const;
 
-  constructor(private readonly fetchImpl: FetchLike = fetch) {}
+  // Looked up on each call, so tests can stand in for the API with a stubbed global fetch.
+  constructor(private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init)) {}
 
   capabilities(): Capabilities {
     const cfg = config();

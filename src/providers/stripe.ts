@@ -42,7 +42,8 @@ type OnrampSession = {
 export class StripeProvider implements RampProvider, QuotingProvider {
   readonly id = "STRIPE" as const;
 
-  constructor(private readonly fetchImpl: FetchLike = fetch) {}
+  // Looked up on each call, so tests can stand in for the API with a stubbed global fetch.
+  constructor(private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init)) {}
 
   capabilities(): Capabilities {
     return {

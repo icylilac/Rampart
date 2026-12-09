@@ -221,49 +221,51 @@ export function quoteDifferences(a: NormalizedQuote, b: NormalizedQuote): string
 
 /**
  * Whether quote `a` is better for the user than quote `b`, both for the same
- * trade. When the amount sold is fixed, more bought is better; when the
- * amount bought is fixed, less sold is better. Amounts are compared exactly.
+ * pair: negative when it is. Compared by rate, what each unit sold buys, so
+ * a provider that adds its fee on top of the amount asked (and so sells a
+ * little more) still compares fairly. When every quote sells the same
+ * amount this is simply "more bought wins". Exact: cross-multiplied in units.
  */
-export function betterQuote(a: Pick<NormalizedQuote, "sell_amount" | "buy_amount">, b: Pick<NormalizedQuote, "sell_amount" | "buy_amount">, fixed: "sell" | "buy"): number {
-  const units = (v: string) => {
-    try {
-      return toUnits(v);
-    } catch {
-      return null;
-    }
-  };
-  // Lower is better: what is sold, or the negative of what is bought.
-  const score = (q: Pick<NormalizedQuote, "sell_amount" | "buy_amount">) => {
-    const u = units(fixed === "sell" ? q.buy_amount : q.sell_amount);
-    return u === null ? null : fixed === "sell" ? -u : u;
-  };
-  const x = score(a);
-  const y = score(b);
-  if (x === null || y === null) return x === null ? (y === null ? 0 : 1) : -1;
-  return x < y ? -1 : x > y ? 1 : 0;
+export function betterQuote(a: Pick<NormalizedQuote, "sell_amount" | "buy_amount">, b: Pick<NormalizedQuote, "sell_amount" | "buy_amount">): number {
+  const ra = rateOf(a);
+  const rb = rateOf(b);
+  if (!ra || !rb) return !ra ? (!rb ? 0 : 1) : -1;
+  // a.buy / a.sell vs b.buy / b.sell: higher is better.
+  const left = ra.buy * rb.sell;
+  const right = rb.buy * ra.sell;
+  return left > right ? -1 : left < right ? 1 : 0;
+}
+
+function rateOf(q: Pick<NormalizedQuote, "sell_amount" | "buy_amount">): { sell: bigint; buy: bigint } | null {
+  try {
+    const sell = toUnits(q.sell_amount);
+    const buy = toUnits(q.buy_amount);
+    return sell > 0n && buy > 0n ? { sell, buy } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Quotes for one trade, best first, with each one's shortfall against the
- * best: how much less it buys (sell fixed) or how much more it costs (buy
- * fixed), in the asset that moves. Ties keep their order, so a firm quote
- * listed first stays first. Quotes whose amounts can't be read sink.
+ * best at the amount asked: how much less it buys (sell fixed) or how much
+ * more it costs (buy fixed), in the asset that moves. Ties keep their order.
+ * Quotes whose amounts can't be read sink.
  */
 export function rankQuotes<Q extends Pick<NormalizedQuote, "sell_amount" | "buy_amount" | "buy_asset" | "sell_asset">>(
   quotes: readonly Q[],
   fixed: "sell" | "buy",
 ): { quote: Q; rank: number; shortfall: string; shortfall_asset: AssetId }[] {
-  const sorted = quotes.map((q, i) => ({ q, i })).sort((a, b) => betterQuote(a.q, b.q, fixed) || a.i - b.i);
-  const best = sorted[0]?.q;
+  const sorted = quotes.map((q, i) => ({ q, i })).sort((a, b) => betterQuote(a.q, b.q) || a.i - b.i);
+  const best = sorted[0] ? rateOf(sorted[0].q) : null;
   return sorted.map(({ q }, i) => {
     const asset = fixed === "sell" ? q.buy_asset : q.sell_asset;
-    let shortfall = "0";
-    try {
-      const gap = fixed === "sell" ? toUnits(best!.buy_amount) - toUnits(q.buy_amount) : toUnits(q.sell_amount) - toUnits(best!.sell_amount);
-      shortfall = fromUnits(gap < 0n ? 0n : gap);
-    } catch {
-      shortfall = "0";
+    const r = rateOf(q);
+    let shortfall = 0n;
+    if (best && r) {
+      // At the best quote's fixed amount: what this one would buy, or what it would cost.
+      shortfall = fixed === "sell" ? best.buy - (best.sell * r.buy) / r.sell : (best.buy * r.sell) / r.buy - best.sell;
     }
-    return { quote: q, rank: i + 1, shortfall, shortfall_asset: asset };
+    return { quote: q, rank: i + 1, shortfall: fromUnits(shortfall < 0n ? 0n : shortfall), shortfall_asset: asset };
   });
 }

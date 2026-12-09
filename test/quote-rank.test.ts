@@ -20,12 +20,20 @@ describe("rankQuotes", () => {
   });
 
   it("compares amounts exactly, past float precision", () => {
-    expect(betterQuote(q("10", "10.0000001", "a"), q("10", "10", "b"), "sell")).toBeLessThan(0);
+    expect(betterQuote(q("10", "10.0000001", "a"), q("10", "10", "b"))).toBeLessThan(0);
   });
 
   it("keeps ties in order and sinks amounts it can't read", () => {
     const ranked = rankQuotes([q("10", "bad", "broken"), q("10", "9", "first"), q("10", "9", "second")], "sell");
     expect(ranked.map((r) => r.quote.name)).toEqual(["first", "second", "broken"]);
+  });
+
+  it("compares a provider that adds its fee on top by rate", () => {
+    // Stripe charges 103.5 for 100 worth; the anchor sells exactly 100 for 98.
+    const ranked = rankQuotes([q("103.5", "100", "stripe"), q("100", "98", "anchor")], "sell");
+    expect(ranked.map((r) => r.quote.name)).toEqual(["anchor", "stripe"]);
+    // At the anchor's 100 sold, Stripe's rate buys 96.6183574: 1.3816426 less.
+    expect(ranked[1].shortfall).toBe("1.3816426");
   });
 
   it("ranks nothing as nothing", () => {

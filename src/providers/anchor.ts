@@ -461,11 +461,20 @@ export class AnchorProvider implements RampProvider {
   }
 
   async poll(session: SessionContext): Promise<StatusUpdate | null> {
-    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo };
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
     const token = session.secrets.sep10Token;
-    if (!meta.anchor || !token || !session.providerRef) return null;
+    if (!meta.anchor || !token) return null;
+    const sep6 = meta.anchorFlow === "sep6";
+    // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
+    if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
+      return this.sep6Request(meta.anchor, session, token);
+    }
+    if (!session.providerRef) return null;
 
-    const res = await this.fetchImpl(`${meta.anchor.transferServer}/transaction?id=${encodeURIComponent(session.providerRef)}`, {
+    // SEP-6 and SEP-24 share GET /transaction and its statuses; only the server differs.
+    const server = sep6 ? meta.anchor.sep6Server : meta.anchor.transferServer;
+    if (!server) return null;
+    const res = await this.fetchImpl(`${server}/transaction?id=${encodeURIComponent(session.providerRef)}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401 || res.status === 403) {

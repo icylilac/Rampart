@@ -2,6 +2,7 @@ import { config } from "../config";
 import { hmacHex, parseSignatureHeader, safeEqual } from "../lib/crypto";
 import { badRequest, upstream } from "../lib/errors";
 import { fromStripe } from "../domain/status";
+import { canonicalAmount, fromUnits, toUnits, type NormalizedQuote } from "../domain/quote";
 import type { FetchLike } from "../stellar/horizon";
 import {
   WebhookSignatureError,
@@ -9,6 +10,8 @@ import {
   type CreateInput,
   type CreateResult,
   type ParsedWebhook,
+  type QuoteAsk,
+  type QuotingProvider,
   type RampProvider,
   type SessionContext,
   type StatusUpdate,
@@ -36,10 +39,11 @@ type OnrampSession = {
  * The Onramp API is in public preview and not in Stripe's SDKs, so it is
  * called over HTTP; webhooks are verified per Stripe's signing scheme.
  */
-export class StripeProvider implements RampProvider {
+export class StripeProvider implements RampProvider, QuotingProvider {
   readonly id = "STRIPE" as const;
 
-  constructor(private readonly fetchImpl: FetchLike = fetch) {}
+  // Looked up on each call, so tests can stand in for the API with a stubbed global fetch.
+  constructor(private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init)) {}
 
   capabilities(): Capabilities {
     return {
@@ -68,6 +72,31 @@ export class StripeProvider implements RampProvider {
       throw upstream(body.error?.code ?? "stripe_error", body.error?.message ?? `Stripe returned HTTP ${res.status}`);
     }
     return body;
+  }
+
+  quotes(ask: QuoteAsk): boolean {
+    const caps = this.capabilities();
+    return caps.enabled && caps.directions.includes(ask.direction) && caps.assets.includes(ask.asset.code) && caps.fiat.includes(ask.fiatCurrency.toUpperCase());
+  }
+
+  /**
+   * An indicative price from Stripe's Onramp Quotes API (GET
+   * /v1/crypto/onramp/quotes) for delivery on Stellar. Stripe adds its fees
+   * on top of source_amount, so the quote sells source_total_amount: what the
+   * user actually pays. A fixed crypto amount is asked as destination_amount.
+   */
+  async indicativeQuote(ask: QuoteAsk): Promise<NormalizedQuote> {
+    if (!this.quotes(ask)) throw badRequest("provider_cannot_quote", `Stripe doesn't quote ${ask.direction === "ON" ? "buying" : "selling"} ${ask.asset.code} with ${ask.fiatCurrency}.`);
+    const currency = ask.asset.code.toLowerCase();
+    const q = new URLSearchParams({
+      source_currency: ask.fiatCurrency.toLowerCase(),
+      "destination_networks[]": "stellar",
+      "destination_currencies[]": currency,
+    });
+    if (ask.sellAmount !== undefined) q.set("source_amount", ask.sellAmount);
+    else q.set("destination_amount", ask.buyAmount!);
+    const body = (await this.call("GET", `/crypto/onramp/quotes?${q}`)) as unknown as StripeQuotes;
+    return fromStripeQuote(body, ask);
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -111,6 +140,65 @@ export class StripeProvider implements RampProvider {
     const session = event.data.object;
     return { eventId: event.id, type: event.type, providerRef: session.id, update: toUpdate(session) };
   }
+}
+
+type StripeQuotes = {
+  id?: string;
+  source_amount?: string | null;
+  source_currency?: string;
+  rate_fetched_at?: number;
+  destination_network_quotes?: Record<
+    string,
+    {
+      id?: string;
+      destination_currency: string;
+      destination_amount: string;
+      destination_network: string;
+      fees?: { network_fee_monetary?: string | null; transaction_fee_monetary?: string | null };
+      source_total_amount: string;
+    }[]
+  >;
+};
+
+const add = (...v: (string | null | undefined)[]) => fromUnits(v.reduce((sum, x) => sum + (canonicalAmount(x ?? "0") ? toUnits(canonicalAmount(x ?? "0")!) : 0n), 0n));
+const ratio = (a: string, b: string) => {
+  const den = toUnits(b);
+  return den > 0n ? fromUnits((toUnits(a) * 10n ** 7n) / den) : null;
+};
+
+/** Stripe's quote for the asset on Stellar, normalized: it sells source_total_amount (fees included) for destination_amount. */
+export function fromStripeQuote(body: StripeQuotes, ask: QuoteAsk): NormalizedQuote {
+  const currency = ask.asset.code.toLowerCase();
+  const line = body.destination_network_quotes?.stellar?.find((l) => l.destination_currency === currency);
+  if (!line) throw upstream("stripe_no_quote", `Stripe returned no ${ask.asset.code} quote on Stellar.`);
+  const buy = canonicalAmount(line.destination_amount);
+  const total = canonicalAmount(line.source_total_amount);
+  if (!buy || !total) throw upstream("stripe_bad_quote", "Stripe's quote has amounts Rampart can't read.");
+  const fee = add(line.fees?.network_fee_monetary, line.fees?.transaction_fee_monetary);
+  const net = fromUnits(toUnits(total) - toUnits(fee));
+  return {
+    provider: "STRIPE",
+    anchor_domain: null,
+    type: "indicative",
+    direction: "ON",
+    sell_asset: ask.sellAsset,
+    buy_asset: ask.buyAsset,
+    sell_amount: total,
+    buy_amount: buy,
+    price: ratio(net, buy),
+    total_price: ratio(total, buy),
+    fee: {
+      total: fee,
+      asset: ask.sellAsset,
+      details: [
+        { name: "Stripe network fee", description: null, amount: add(line.fees?.network_fee_monetary) },
+        { name: "Stripe transaction fee", description: null, amount: add(line.fees?.transaction_fee_monetary) },
+      ],
+    },
+    expires_at: null,
+    provider_quote_id: null,
+    raw: body,
+  };
 }
 
 function toUpdate(session: OnrampSession): StatusUpdate {

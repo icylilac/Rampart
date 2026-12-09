@@ -24,7 +24,7 @@ import {
 
 export * from "./types.js";
 export { RampartError, RampartSignatureError, RampartSponsorshipError } from "./errors.js";
-export { canonicalAmount, fiatAssetId, pickQuote, quoteProblems, selectBestQuote, stellarAssetId, type QuoteExpectation } from "./quotes.js";
+export { bestQuote, canonicalAmount, fiatAssetId, pickQuote, quotesFrom, quoteProblems, selectBestQuote, stellarAssetId, type QuoteExpectation } from "./quotes.js";
 export type { FetchLike } from "./http.js";
 
 export type RampartOptions = {
@@ -76,11 +76,14 @@ export class Rampart {
     return request(this.opts, "POST", "v1/preflight", { body: params, retry: params.sponsor === undefined });
   }
 
-  /** Quotes from SEP-38 anchors (live keys) or the sandbox (test keys). */
+  /** Quotes from SEP-38 anchors and the card providers (live keys), or the sandbox (test keys). */
   readonly quotes = {
     /**
-     * Quotes for a trade, or for a session's trade with `session_id`. Anchors
-     * that couldn't quote are listed under `errors`.
+     * Quotes for a trade, or for a session's trade with `session_id`, best
+     * first: every allowed anchor and every configured card provider is
+     * asked at once (or just `provider`). `best_quote_id` and `ranking` say
+     * which wins and by how much. Providers that couldn't quote are listed
+     * under `errors`.
      */
     list: (params: ListQuotesParams): Promise<QuoteList> =>
       request(this.opts, "GET", "v1/quotes", { query: params as Record<string, string | number | undefined>, retry: true }),
@@ -143,6 +146,15 @@ export class Rampart {
     /** Submit the wallet-signed SEP-10 challenge (next_action: sign_sep10_challenge). */
     submitAnchorAuth: (id: string, signedXdr: string): Promise<RampSession> =>
       request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/anchor/auth`, { body: { signed_xdr: signedXdr } }),
+
+    /**
+     * SEP-6: send the customer's SEP-9 fields (next_action:
+     * provide_customer_info, which lists them). Rampart passes them to the
+     * anchor's SEP-12 server, keeps none of them, and asks for the deposit or
+     * withdrawal again.
+     */
+    provideCustomerInfo: (id: string, fields: Record<string, string>): Promise<RampSession> =>
+      request(this.opts, "POST", `v1/sessions/${encodeURIComponent(id)}/anchor/customer`, { body: { fields } }),
 
     /** Submit the wallet-signed payment (next_action: sign_payment). */
     submitTransaction: (id: string, signedXdr: string): Promise<RampSession> =>

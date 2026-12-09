@@ -18,6 +18,17 @@ export type NextAction =
       memo: string | null;
       memo_type: string | null;
     }
+  /** SEP-6 deposit: the user sends fiat to the anchor with these details (bank account, reference, ...). */
+  | {
+      type: "deposit_instructions";
+      instructions: { key: string; value: string; description: string | null }[];
+      /** SEP-6's older free-text form, when the anchor still sends it. */
+      how: string | null;
+      eta_seconds: number | null;
+      message: string | null;
+    }
+  /** SEP-6: the anchor needs these SEP-9 customer fields first (POST /v1/sessions/:id/anchor/customer), or is reviewing them. */
+  | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
   | { type: "none" };
 
 export type CreateInput = {
@@ -31,6 +42,8 @@ export type CreateInput = {
   redirectUrl?: string;
   customerIp?: string;
   anchorDomain?: string;
+  /** Anchors: SEP-24's interactive flow (default) or SEP-6's API-only one. */
+  anchorFlow?: "sep24" | "sep6";
   lang?: string;
   /** Sandbox only: which scripted scenario to run. */
   sandboxScenario?: string;
@@ -99,8 +112,8 @@ export interface RampProvider {
   create(input: CreateInput): Promise<CreateResult>;
   /** Current state from the provider (source of truth for the reconciler). */
   poll(session: SessionContext): Promise<StatusUpdate | null>;
-  /** Verify and parse an inbound webhook. Throws on a bad signature. */
-  parseWebhook?(rawBody: string, headers: Record<string, string | string[] | undefined>): ParsedWebhook | null;
+  /** Verify and parse an inbound webhook. Throws on a bad signature. Async for providers whose key must be fetched (Transak). */
+  parseWebhook?(rawBody: string, headers: Record<string, string | string[] | undefined>): ParsedWebhook | null | Promise<ParsedWebhook | null>;
   /**
    * Exchange a wallet-signed SEP-10 challenge for provider access (anchors).
    * With `quote`, the session's bound quote goes into the flow if the
@@ -114,6 +127,28 @@ export interface RampProvider {
    * engine checks Horizon; the sandbox simulates it.
    */
   verify?(session: SessionContext): Promise<OnchainCheck>;
+}
+
+/** A trade to price, in SEP-38 terms: exactly one of the amounts is set, the side that is fixed. */
+export type QuoteAsk = {
+  direction: "ON" | "OFF";
+  asset: AssetRef;
+  fiatCurrency: string;
+  sellAsset: string;
+  buyAsset: string;
+  sellAmount?: string;
+  buyAmount?: string;
+};
+
+/**
+ * A provider that publishes indicative prices for its own checkout (Stripe,
+ * MoonPay, Transak). Its quotes are for comparison: they can be selected for
+ * a session on the same provider, but the provider prices again at checkout.
+ */
+export interface QuotingProvider {
+  /** Whether it can price this trade at all: configured, and the direction and asset are ones it ramps. */
+  quotes(ask: QuoteAsk): boolean;
+  indicativeQuote(ask: QuoteAsk): Promise<NormalizedQuote>;
 }
 
 export class WebhookSignatureError extends Error {}

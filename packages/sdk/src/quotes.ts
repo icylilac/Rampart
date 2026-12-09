@@ -92,6 +92,20 @@ export function pickQuote(quotes: Quote[], expected: QuoteExpectation & { prefer
   return usable[0] ?? null;
 }
 
+/**
+ * The route Rampart ranked best in a `quotes.list` answer, or null when there
+ * were no quotes. Rampart compares exactly, by what each unit sold buys; use
+ * `pickQuote` instead to skip quotes that don't fit a session.
+ */
+export function bestQuote(list: Pick<QuoteList, "data" | "best_quote_id">): Quote | null {
+  return list.data.find((q) => q.id === list.best_quote_id) ?? null;
+}
+
+/** The quotes from one provider (and, for anchors, one domain) in a list, best first. */
+export function quotesFrom(list: Pick<QuoteList, "data">, provider: Quote["provider"], anchorDomain?: string): Quote[] {
+  return list.data.filter((q) => q.provider === provider && (anchorDomain === undefined || q.anchor_domain === anchorDomain));
+}
+
 type QuoteClient = {
   quotes: { list(params: { session_id: string; type?: QuoteType }): Promise<QuoteList> };
   sessions: { selectQuote(id: string, quote: Quote): Promise<SessionQuote> };

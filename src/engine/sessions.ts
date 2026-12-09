@@ -26,6 +26,8 @@ export type CreateSessionInput = {
   cryptoAmount?: number;
   externalReference?: string;
   anchorDomain?: string;
+  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
+  anchorFlow?: "sep24" | "sep6";
   redirectUrl?: string;
   customerIp?: string;
   lang?: string;
@@ -86,6 +88,10 @@ export async function createSession(
     throw badRequest("crypto_amount_required", "crypto_amount is required for an off-ramp.");
   }
 
+  if (input.anchorFlow && (input.provider ?? "SANDBOX") !== "ANCHOR") {
+    throw badRequest("anchor_flow_requires_anchor", "anchor_flow is only for the ANCHOR provider.");
+  }
+
   // Choose the provider.
   let chosen: Provider;
   let simulating: Provider | null = null;
@@ -94,7 +100,7 @@ export async function createSession(
     chosen = "SANDBOX";
     simulating = input.provider && input.provider !== "SANDBOX" ? input.provider : null;
   } else {
-    if (!input.provider) throw badRequest("provider_required", "provider is required (STRIPE, MOONPAY or ANCHOR).");
+    if (!input.provider) throw badRequest("provider_required", "provider is required (STRIPE, MOONPAY, TRANSAK or ANCHOR).");
     if (input.provider === "SANDBOX") throw badRequest("sandbox_requires_test_key", "The SANDBOX provider is only available with an rk_test_ key.");
     chosen = input.provider;
     const caps = providerFor(chosen as LiveProvider).capabilities();
@@ -195,6 +201,7 @@ export async function createSession(
       redirectUrl: input.redirectUrl,
       customerIp: input.customerIp,
       anchorDomain: input.anchorDomain,
+      anchorFlow: input.anchorFlow,
       lang: input.lang,
       sandboxScenario: input.sandboxScenario,
       simulating,
@@ -415,6 +422,14 @@ export async function submitAnchorAuth(session: RampSession, signedXdr: string):
     update.metadata = { ...update.metadata, quote: quotes.sessionQuoteSummary(used) };
   }
   return (await applyUpdate(session.id, update, "auth", "SEP-10 challenge signed")).session;
+}
+
+/** SEP-6: the customer's SEP-9 fields for the anchor, then the deposit or withdrawal asked for again. */
+export async function submitCustomerInfo(session: RampSession, fields: Record<string, string>): Promise<RampSession> {
+  if (session.provider !== "ANCHOR") throw badRequest("no_pending_customer_info", "This session is not waiting for customer information.");
+  const { anchorProvider } = await import("../providers/registry");
+  const update = await anchorProvider().provideCustomerInfo(withSecrets(session), fields);
+  return (await applyUpdate(session.id, update, "customer", "customer information sent to the anchor")).session;
 }
 
 /** The wallet signed the payment the provider asked for (off-ramp). */

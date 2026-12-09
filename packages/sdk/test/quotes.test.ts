@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canonicalAmount, pickQuote, quoteProblems, Rampart, RampartError, selectBestQuote, stellarAssetId, type Quote, type RampSession } from "../src/index";
+import { bestQuote, canonicalAmount, pickQuote, quotesFrom, quoteProblems, Rampart, RampartError, selectBestQuote, stellarAssetId, type Quote, type RampSession } from "../src/index";
 
 const ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 const USDC = `stellar:USDC:${ISSUER}`;
@@ -167,5 +167,21 @@ describe("quotes through the client", () => {
     expect(err.code).toBe("no_usable_quote");
     expect(err.details).toMatchObject({ quotes: [{ problems: ["its fiat amount is 12, the session's 10.00"] }], errors: [{ code: "anchor_quotes_not_supported" }] });
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+});
+
+describe("bestQuote and quotesFrom", () => {
+  const anchor = quote({ id: "rq_anchor", provider: "ANCHOR", anchor_domain: "testanchor.stellar.org" });
+  const stripe = quote({ id: "rq_stripe", provider: "STRIPE", anchor_domain: null });
+  const list = { data: [anchor, stripe], best_quote_id: "rq_anchor" };
+
+  it("returns the quote Rampart ranked best", () => {
+    expect(bestQuote(list)?.id).toBe("rq_anchor");
+    expect(bestQuote({ data: [], best_quote_id: null })).toBeNull();
+  });
+
+  it("filters by provider, and by anchor domain when given", () => {
+    expect(quotesFrom(list, "STRIPE").map((q) => q.id)).toEqual(["rq_stripe"]);
+    expect(quotesFrom(list, "ANCHOR", "other.example")).toEqual([]);
   });
 });

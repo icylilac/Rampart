@@ -21,6 +21,7 @@ function session(overrides: Partial<RampSession>): RampSession {
     crypto_amount: "10",
     external_reference: null,
     anchor_domain: null,
+    anchor_flow: null,
     next_action: { type: "none" },
     stellar_tx_hash: null,
     onchain_verified: null,
@@ -36,6 +37,22 @@ function session(overrides: Partial<RampSession>): RampSession {
 }
 
 describe("Rampart (server)", () => {
+  it("sends SEP-6 customer fields to the session's anchor/customer route", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const ramp = new Rampart("rk_live_key", {
+      baseUrl: "https://ramp.example.com",
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return new Response(JSON.stringify(session({ provider: "ANCHOR", anchor_flow: "sep6" })), { status: 200 });
+      },
+    });
+    const s = await ramp.sessions.provideCustomerInfo("11111111-1111-4111-8111-111111111111", { first_name: "Ada" });
+    expect(s.anchor_flow).toBe("sep6");
+    expect(calls[0].url).toBe("https://ramp.example.com/v1/sessions/11111111-1111-4111-8111-111111111111/anchor/customer");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ fields: { first_name: "Ada" } });
+  });
+
   it("rejects anything that isn't a project key", () => {
     expect(() => new Rampart("rcs_abc")).toThrow(RampartError);
     expect(new Rampart("rk_test_abc").livemode).toBe(false);

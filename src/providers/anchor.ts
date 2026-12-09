@@ -36,7 +36,14 @@ export type AnchorInfo = {
   signingKey: string;
   /** SEP-38 quote server (ANCHOR_QUOTE_SERVER), when the anchor publishes one. */
   quoteServer: string | null;
+  /** SEP-6 transfer server (TRANSFER_SERVER), for non-interactive deposits and withdrawals. */
+  sep6Server?: string | null;
+  /** SEP-12 KYC server (KYC_SERVER), where SEP-6 customer information goes; SEP-12 falls back to the SEP-6 server without one. */
+  kycServer?: string | null;
 };
+
+/** How an anchor ramp runs: SEP-24's interactive popup, or SEP-6's API-only flow. */
+export type AnchorFlow = "sep24" | "sep6";
 
 type Sep24Transaction = {
   id: string;
@@ -52,7 +59,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -97,7 +104,8 @@ export class AnchorProvider implements RampProvider {
     };
   }
 
-  async discover(domain: string): Promise<AnchorInfo> {
+  /** SEP-1 discovery. The flow decides which transfer server the anchor must publish: SEP-24's (default) or SEP-6's. */
+  async discover(domain: string, flow: AnchorFlow = "sep24"): Promise<AnchorInfo> {
     const normalized = domain.trim().toLowerCase();
     if (!anchorDomains().includes(normalized)) {
       throw badRequest("anchor_not_allowed", `Anchor ${domain} is not on this deployment's ANCHOR_DOMAINS allowlist.`);
@@ -105,15 +113,24 @@ export class AnchorProvider implements RampProvider {
     const res = await this.fetchImpl(`https://${normalized}/.well-known/stellar.toml`);
     if (!res.ok) throw upstream("anchor_toml_unavailable", `Could not load stellar.toml from ${normalized}.`);
     const toml = parseStellarToml(await res.text());
-    if (!toml.TRANSFER_SERVER_SEP0024 || !toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
+    if (!toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
+      throw upstream(flow === "sep6" ? "anchor_not_sep6" : "anchor_not_sep24", `${normalized} does not publish a SEP-10 endpoint and signing key.`);
+    }
+    if (flow === "sep24" && !toml.TRANSFER_SERVER_SEP0024) {
       throw upstream("anchor_not_sep24", `${normalized} does not publish SEP-24 and SEP-10 endpoints.`);
     }
+    if (flow === "sep6" && !toml.TRANSFER_SERVER) {
+      throw upstream("anchor_not_sep6", `${normalized} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
+    }
+    const trim = (v: string | undefined) => (v ? v.replace(/\/+$/, "") : null);
     return {
       domain: normalized,
-      transferServer: toml.TRANSFER_SERVER_SEP0024.replace(/\/+$/, ""),
+      transferServer: trim(toml.TRANSFER_SERVER_SEP0024) ?? "",
       webAuthEndpoint: toml.WEB_AUTH_ENDPOINT,
       signingKey: toml.SIGNING_KEY,
-      quoteServer: toml.ANCHOR_QUOTE_SERVER ? toml.ANCHOR_QUOTE_SERVER.replace(/\/+$/, "") : null,
+      quoteServer: trim(toml.ANCHOR_QUOTE_SERVER),
+      sep6Server: trim(toml.TRANSFER_SERVER),
+      kycServer: trim(toml.KYC_SERVER),
     };
   }
 
@@ -205,7 +222,8 @@ export class AnchorProvider implements RampProvider {
 
   async create(input: CreateInput): Promise<CreateResult> {
     if (!input.anchorDomain) throw badRequest("anchor_domain_required", "anchor_domain is required for the ANCHOR provider.");
-    const anchor = await this.discover(input.anchorDomain);
+    const flow: AnchorFlow = input.anchorFlow ?? "sep24";
+    const anchor = await this.discover(input.anchorDomain, flow);
 
     const url = new URL(anchor.webAuthEndpoint);
     url.searchParams.set("account", input.wallet);
@@ -227,7 +245,7 @@ export class AnchorProvider implements RampProvider {
     return {
       status: "AWAITING_USER",
       providerStatus: "sep10_challenge",
-      metadata: { anchor, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
+      metadata: { anchor, anchorFlow: flow, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
       nextAction: { type: "sign_sep10_challenge", xdr: transaction, network_passphrase: passphrase },
     };
   }
@@ -315,7 +333,7 @@ export class AnchorProvider implements RampProvider {
 
   /** Exchange the wallet-signed challenge for a JWT and open the SEP-24 flow, with the bound quote's id when the anchor takes it. */
   async completeAuth(session: SessionContext, signedXdr: string, opts: { quote?: QuoteIntent } = {}): Promise<StatusUpdate & { quote?: QuoteOutcome }> {
-    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; challengeHash?: string };
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow; challengeHash?: string };
     if (!meta.anchor || !meta.challengeHash) throw badRequest("no_pending_challenge", "This session has no pending SEP-10 challenge.");
     const passphrase = networkPassphrase();
     const signed = this.readChallenge(signedXdr, meta.anchor, passphrase);
@@ -331,6 +349,15 @@ export class AnchorProvider implements RampProvider {
     const auth = (await authRes.json().catch(() => ({}))) as { token?: string; error?: string };
     if (!authRes.ok || !auth.token) {
       throw badRequest("anchor_auth_rejected", auth.error ?? "The anchor rejected the signed challenge.");
+    }
+
+    if (meta.anchorFlow === "sep6") {
+      // SEP-6 has its own quote endpoints (deposit-exchange, withdraw-exchange); the bound quote isn't sent yet.
+      const quote: QuoteOutcome | undefined = opts.quote
+        ? { quoteId: null, note: "SEP-6 sessions don't pass a quote_id to the anchor yet: the quote stays indicative.", firm: null }
+        : undefined;
+      const update = await this.sep6Request(meta.anchor, session, auth.token);
+      return { ...update, secrets: { sep10Token: auth.token }, quote };
     }
 
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
@@ -375,12 +402,107 @@ export class AnchorProvider implements RampProvider {
     };
   }
 
-  async poll(session: SessionContext): Promise<StatusUpdate | null> {
-    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo };
-    const token = session.secrets.sep10Token;
-    if (!meta.anchor || !token || !session.providerRef) return null;
+  /**
+   * The SEP-6 deposit or withdraw request (GET /deposit, GET /withdraw), with
+   * the SEP-10 token. A deposit answers with where to send the fiat; a
+   * withdrawal with the account and memo to pay, which becomes the payment
+   * for the wallet to sign. An anchor that wants customer information first
+   * (SEP-12) answers 403, and the session asks for it.
+   */
+  async sep6Request(anchor: AnchorInfo, session: SessionContext, token: string): Promise<StatusUpdate> {
+    if (!anchor.sep6Server) throw upstream("anchor_not_sep6", `${anchor.domain} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
+    const kind = session.direction === "ON" ? "deposit" : "withdraw";
+    const q = new URLSearchParams({ asset_code: sep24Code(session.assetCode), account: session.walletAddress, lang: "en" });
+    if (session.cryptoAmount) q.set("amount", session.cryptoAmount.toString());
+    if (kind === "deposit") q.set("claimable_balance_supported", "true");
+    else q.set("type", await this.sep6WithdrawType(anchor, session.assetCode));
 
-    const res = await this.fetchImpl(`${meta.anchor.transferServer}/transaction?id=${encodeURIComponent(session.providerRef)}`, {
+    const res = await this.fetchImpl(`${anchor.sep6Server}/${kind}?${q}`, { headers: { Authorization: `Bearer ${token}` } });
+    const body = (await res.json().catch(() => ({}))) as Sep6Response;
+    if (res.status === 403 && (body.type === "non_interactive_customer_info_needed" || body.type === "customer_info_status")) {
+      return customerInfoUpdate(body, anchor.domain);
+    }
+    if (!res.ok) throw upstream("anchor_sep6_failed", body.error ?? `${anchor.domain} did not start the ${kind} (HTTP ${res.status}).`);
+    if (!body.id) throw upstream("anchor_sep6_incomplete", `${anchor.domain} answered the ${kind} without a transaction id.`);
+
+    if (kind === "deposit") {
+      return {
+        status: "AWAITING_PAYMENT",
+        providerStatus: "pending_user_transfer_start",
+        providerRef: body.id,
+        nextAction: {
+          type: "deposit_instructions",
+          instructions: Object.entries(body.instructions ?? {}).map(([key, v]) => ({ key, value: String(v?.value ?? ""), description: v?.description ?? null })),
+          how: body.how ?? null,
+          eta_seconds: typeof body.eta === "number" ? body.eta : null,
+          message: body.extra_info?.message ?? null,
+        },
+      };
+    }
+    if (!body.account_id || !session.cryptoAmount) throw upstream("anchor_withdraw_incomplete", "The anchor did not provide a withdraw account.");
+    const tx: Sep24Transaction = {
+      id: body.id,
+      kind: "withdrawal",
+      status: "pending_user_transfer_start",
+      amount_in: session.cryptoAmount.toString(),
+      withdraw_anchor_account: body.account_id,
+      withdraw_memo: body.memo,
+      withdraw_memo_type: body.memo_type,
+    };
+    return this.toUpdate(session, tx);
+  }
+
+  /**
+   * Sends the customer's SEP-9 fields to the anchor's SEP-12 server (PUT
+   * /customer, form-encoded, with the SEP-10 token), then asks for the SEP-6
+   * deposit or withdrawal again. Rampart passes the fields through and keeps
+   * none of them.
+   */
+  async provideCustomerInfo(session: SessionContext, fields: Record<string, string>): Promise<StatusUpdate> {
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
+    const token = session.secrets.sep10Token;
+    if (meta.anchorFlow !== "sep6" || !meta.anchor || !token || (session.nextAction as NextAction | null)?.type !== "provide_customer_info") {
+      throw badRequest("no_pending_customer_info", "This session is not waiting for customer information.");
+    }
+    const server = meta.anchor.kycServer ?? meta.anchor.sep6Server;
+    if (!server) throw upstream("anchor_no_kyc_server", `${meta.anchor.domain} publishes no KYC_SERVER.`);
+    const form = new URLSearchParams({ account: session.walletAddress });
+    for (const [k, v] of Object.entries(fields)) form.set(k, v);
+    const res = await this.fetchImpl(`${server}/customer`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Bearer ${token}` },
+      body: form.toString(),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw badRequest("anchor_customer_rejected", body.error ?? `${meta.anchor.domain} refused the customer information (HTTP ${res.status}).`);
+    }
+    return this.sep6Request(meta.anchor, session, token);
+  }
+
+  /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
+  private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
+    const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);
+    const info = res?.ok ? ((await res.json().catch(() => null)) as { withdraw?: Record<string, { enabled?: boolean; types?: Record<string, unknown> }> } | null) : null;
+    const types = Object.keys(info?.withdraw?.[sep24Code(assetCode)]?.types ?? {});
+    return types.includes("bank_account") ? "bank_account" : (types[0] ?? "bank_account");
+  }
+
+  async poll(session: SessionContext): Promise<StatusUpdate | null> {
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
+    const token = session.secrets.sep10Token;
+    if (!meta.anchor || !token) return null;
+    const sep6 = meta.anchorFlow === "sep6";
+    // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
+    if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
+      return this.sep6Request(meta.anchor, session, token);
+    }
+    if (!session.providerRef) return null;
+
+    // SEP-6 and SEP-24 share GET /transaction and its statuses; only the server differs.
+    const server = sep6 ? meta.anchor.sep6Server : meta.anchor.transferServer;
+    if (!server) return null;
+    const res = await this.fetchImpl(`${server}/transaction?id=${encodeURIComponent(session.providerRef)}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.status === 401 || res.status === 403) {
@@ -492,6 +614,39 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+/** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
+type Sep6Response = {
+  id?: string;
+  // deposit
+  how?: string;
+  instructions?: Record<string, { value?: string; description?: string }>;
+  eta?: number;
+  extra_info?: { message?: string };
+  // withdraw
+  account_id?: string;
+  memo?: string;
+  memo_type?: "text" | "id" | "hash";
+  // 403
+  type?: "non_interactive_customer_info_needed" | "customer_info_status";
+  fields?: string[];
+  status?: "pending" | "denied";
+  more_info_url?: string;
+  error?: string;
+};
+
+/** A SEP-6 403: the anchor wants SEP-9 fields, is reviewing them, or has refused the customer. */
+function customerInfoUpdate(body: Sep6Response, domain: string): StatusUpdate {
+  if (body.type === "customer_info_status" && body.status === "denied") {
+    return { status: "FAILED", providerStatus: "customer_info_denied", failureReason: `${domain} refused the customer's KYC.`, nextAction: { type: "none" } };
+  }
+  const pending = body.type === "customer_info_status";
+  return {
+    status: "AWAITING_USER",
+    providerStatus: pending ? "customer_info_pending" : "customer_info_needed",
+    nextAction: { type: "provide_customer_info", fields: body.fields ?? [], status: pending ? (body.status ?? "pending") : null, more_info_url: body.more_info_url ?? null },
+  };
+}
 
 type Sep24AssetInfo = { enabled?: boolean; min_amount?: number; max_amount?: number; quotes_supported?: boolean };
 

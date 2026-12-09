@@ -90,6 +90,20 @@ const baseSchema = z.object({
   MOONPAY_CURRENCY_USDC: z.string().default("usdc_xlm"),
   MOONPAY_CURRENCY_XLM: z.string().default("xlm"),
 
+  /**
+   * Transak (buy and sell on Stellar). The API key goes in widget URLs and
+   * quote requests; the secret only ever reaches Transak's token endpoint,
+   * whose access token verifies webhooks and reads orders.
+   */
+  TRANSAK_API_KEY: optional,
+  TRANSAK_API_SECRET: optional,
+  /** STAGING (default) or PRODUCTION: picks the widget and API hosts below. */
+  TRANSAK_ENV: z.enum(["STAGING", "PRODUCTION"]).default("STAGING"),
+  TRANSAK_WIDGET_URL: z.string().url().optional(),
+  TRANSAK_API_URL: z.string().url().optional(),
+  /** Transak's network name for Stellar. Confirm against your Transak account's crypto list. */
+  TRANSAK_NETWORK: z.string().default("stellar"),
+
   /** Comma-separated anchor home domains projects may use (SEP-1 / SEP-10 / SEP-24). */
   ANCHOR_DOMAINS: z.string().default("testanchor.stellar.org"),
 
@@ -123,6 +137,10 @@ export const configSchema = baseSchema
     message: "Set both SUPABASE_URL and SUPABASE_ANON_KEY, or neither",
     path: ["SUPABASE_URL"],
   })
+  .refine((c) => Boolean(c.TRANSAK_API_KEY) === Boolean(c.TRANSAK_API_SECRET), {
+    message: "Set both TRANSAK_API_KEY and TRANSAK_API_SECRET, or neither",
+    path: ["TRANSAK_API_KEY"],
+  })
   .refine((c) => !c.SUPABASE_SERVICE_ROLE_KEY || Boolean(c.SUPABASE_URL), {
     message: "SUPABASE_SERVICE_ROLE_KEY needs SUPABASE_URL",
     path: ["SUPABASE_SERVICE_ROLE_KEY"],
@@ -147,6 +165,16 @@ export function config(): Config {
 /** For tests that change the environment between cases. */
 export function resetConfig() {
   cached = undefined;
+}
+
+/** Transak's hosts for the configured environment, unless overridden. */
+export function transakUrls(): { widget: string; api: string } {
+  const c = config();
+  const prod = c.TRANSAK_ENV === "PRODUCTION";
+  return {
+    widget: (c.TRANSAK_WIDGET_URL ?? (prod ? "https://global.transak.com" : "https://global-stg.transak.com")).replace(/\/+$/, ""),
+    api: (c.TRANSAK_API_URL ?? (prod ? "https://api.transak.com" : "https://api-stg.transak.com")).replace(/\/+$/, ""),
+  };
 }
 
 export function anchorDomains(): string[] {

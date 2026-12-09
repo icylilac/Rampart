@@ -40,7 +40,7 @@ integration, and hits the same failures:
 | **Status stuck at "pending"** | A webhook was missed and the user never sees completion. | Every session is also polled by a reconciler; the provider's current state wins. |
 | **Out-of-order webhooks** | A late "pending" overwrites "completed". | One state machine: webhooks can't move a session backwards, and finished sessions stay finished. |
 | **"Completed" but nothing arrived** | Provider says done; the wallet disagrees. | Deliveries are independently verified on Stellar (transaction, destination, asset, amount, memo). |
-| **Five providers, five status vocabularies** | Every project maps statuses by hand. | Stripe, MoonPay and SEP-24 statuses map to one lifecycle. |
+| **Five providers, five status vocabularies** | Every project maps statuses by hand. | Stripe, MoonPay, Transak, SEP-24 and SEP-6 statuses map to one lifecycle. |
 
 ## What it does
 
@@ -60,11 +60,14 @@ integration, and hits the same failures:
 |---|:-:|:-:|---|---|---|
 | **Stripe Crypto Onramp** | ✓ | — | USDC, XLM | USD, EUR | `POST /v1/crypto/onramp_sessions` with `destination_network=stellar`; embedded widget via `client_secret`; `crypto.onramp_session.updated` webhooks |
 | **SEP-24 anchors** | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth (wallet signs) → SEP-24 interactive deposit/withdraw → `GET /transaction` |
+| **SEP-6 anchors** (`anchor_flow: "sep6"`) | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth → SEP-6 `GET /deposit` (bank instructions) or `GET /withdraw` (payment to sign), SEP-12 `PUT /customer` when KYC is asked for → `GET /transaction` |
 | **MoonPay** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Signed widget URLs (buy/sell), `externalTransactionId` = session id, `Moonpay-Signature-V2` webhooks |
+| **Transak** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Widget URL with `partnerOrderId` = session id and the wallet locked; webhooks are an HS256 JWT under the partner access token; `GET /partners/api/v2/order/:id` |
 
 Notes:
 - Stripe's Onramp API is in public preview, needs Stripe approval, and serves US (excluding Hawaii) and EU customers.
 - MoonPay requires a **memo** on Stellar deposits. Currency codes (`usdc_xlm`, `xlm`) are configurable; confirm them against your MoonPay account.
+- Transak's access token comes from `POST /partners/api/v2/refresh-token` with the API secret. Rampart keeps it in memory, refreshes it five minutes before it expires or when Transak refuses it, and uses it both to read orders and to verify webhooks (a webhook that doesn't verify under the held token is tried once more under a fresh one). Transak names the order in its first webhook; until then a Transak session has nothing to poll. The network name (`stellar`) is configurable; confirm it against your Transak account.
 - SEP-24 anchors decide their own fiat rails, KYC and limits. `pnpm run anchor:check` shows what an anchor supports.
 
 ## Architecture
@@ -168,6 +171,58 @@ sequenceDiagram
 
 The same anchor flow handles deposits (on-ramp). The anchor delivers USDC
 directly, or as a claimable balance if the trustline is missing.
+
+### Non-interactive anchors (SEP-6)
+
+Some anchors run the whole ramp over their API, with no popup. Create the
+session with `"provider": "ANCHOR", "anchor_flow": "sep6"`; the anchor must
+publish `TRANSFER_SERVER` (and, for KYC, `KYC_SERVER`) in its stellar.toml.
+testanchor.stellar.org publishes both. The session starts the same way as a
+SEP-24 one, with a SEP-10 challenge for the wallet, and `anchor_flow` says
+which flow it uses (`"sep24"` by default).
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as Project
+  participant R as Rampart
+  participant A as Anchor (SEP-10 / 6 / 12)
+  participant W as Wallet
+
+  P->>R: POST /v1/sessions {provider: ANCHOR, anchor_flow: sep6, direction: ON}
+  R-->>P: next_action sign_sep10_challenge
+  W->>R: signed challenge (POST /v1/sessions/:id/anchor/auth)
+  R->>A: SEP-10 token, then SEP-6 GET /deposit
+  alt anchor needs KYC
+    A-->>R: 403 non_interactive_customer_info_needed {fields}
+    R-->>P: next_action provide_customer_info {fields}
+    P->>R: POST /v1/sessions/:id/anchor/customer {fields}
+    R->>A: SEP-12 PUT /customer, then GET /deposit again
+  end
+  A-->>R: {id, instructions}
+  R-->>P: next_action deposit_instructions (AWAITING_PAYMENT)
+  R->>A: GET /transaction (reconciler)
+```
+
+| Anchor answers | Session |
+|---|---|
+| Deposit: `200 {id, instructions, how, eta}` | `AWAITING_PAYMENT`, `next_action: {type: "deposit_instructions", instructions: [{key, value, description}], how, eta_seconds, message}` |
+| Withdraw: `200 {id, account_id, memo, memo_type}` | `AWAITING_PAYMENT`, `next_action: sign_payment` to the anchor's account with its memo, checked on submit like SEP-24's |
+| `403 non_interactive_customer_info_needed {fields}` | `AWAITING_USER`, `next_action: {type: "provide_customer_info", fields, status: null}` |
+| `403 customer_info_status {status: "pending"}` | `AWAITING_USER`, `provide_customer_info` with `status: "pending"`; each reconciler pass asks again until the anchor accepts |
+| `403 customer_info_status {status: "denied"}` | `FAILED` |
+
+- **Customer fields pass through.** `POST /v1/sessions/:id/anchor/customer`
+  (or `/v1/client/...` with the client secret) takes `{"fields": {...}}` with
+  SEP-9 names (`first_name`, `email_address`, `bank_account_number`, …) and
+  sends them form-encoded to the anchor's SEP-12 `PUT /customer` with the
+  wallet's SEP-10 token. Rampart stores none of them.
+- **Withdrawal type.** Rampart asks for `bank_account` when the anchor's SEP-6
+  `/info` lists it for the asset, otherwise the first type listed.
+- **Quotes.** A bound quote isn't sent to SEP-6 yet (its `deposit-exchange`
+  and `withdraw-exchange` endpoints); the session's `quote.note` says so.
+- **Statuses.** SEP-6 and SEP-24 share `GET /transaction` and its statuses,
+  so both map through the same table.
 
 ### Sponsored onboarding (testnet)
 
@@ -381,6 +436,55 @@ sign-in, or the sandbox's first advance) it is checked again before the
 anchor is contacted: a changed row is `409 quote_altered`, an expired firm
 quote `409 quote_expired`, and the session must still fit it.
 
+#### Comparing routes
+
+Without `provider` or `anchor_domain`, a live `GET /v1/quotes` asks every
+allow-listed anchor and every configured card provider that ramps the trade,
+all at once, and answers best first:
+
+| Provider | Where the price comes from | Fees |
+|---|---|---|
+| Anchors | SEP-38 `GET /price` | As the anchor states them |
+| Stripe | Onramp Quotes API, `GET /v1/crypto/onramp/quotes` (Stellar line) | Added on top: the quote sells `source_total_amount` |
+| MoonPay | `GET /v3/currencies/:code/buy_quote` (fees included) or `sell_quote` | Network and partner fees itemised |
+| Transak | Public pricing API, `GET /api/v1/pricing/public/quotes` | `totalFee`, with its breakdown |
+
+```json
+{
+  "object": "list",
+  "data": [{ "id": "rq_…", "provider": "ANCHOR", … }, { "id": "rq_…", "provider": "STRIPE", … }],
+  "errors": [{ "provider": "TRANSAK", "anchor_domain": null, "code": "provider_cannot_quote", "message": "…" }],
+  "best_quote_id": "rq_…",
+  "ranking": [
+    { "quote_id": "rq_…", "provider": "ANCHOR", "anchor_domain": "testanchor.stellar.org", "rank": 1, "shortfall": "0", "shortfall_asset": "stellar:USDC:G…" },
+    { "quote_id": "rq_…", "provider": "STRIPE", "anchor_domain": null, "rank": 2, "shortfall": "0.7196864", "shortfall_asset": "stellar:USDC:G…" }
+  ]
+}
+```
+
+- **Ranked by rate.** Quotes are ordered by what each unit sold buys, compared
+  exactly (cross-multiplied in 10⁻⁷ units). Stripe adds its fee on top of the
+  amount asked, so its quote sells a little more than the others; comparing
+  rates keeps that fair. `shortfall` is how much less a quote buys (amount
+  sold fixed) or more it costs (amount bought fixed) than the best, at the
+  best quote's amount.
+- **One failure hides nothing.** A provider that errors, or can't price the
+  trade, goes under `errors`; the request still succeeds. Providers that
+  don't ramp the direction or currency aren't asked (and are only listed
+  under `errors` when named with `provider`).
+- **Card quotes compare, anchors bind.** Stripe, MoonPay and Transak price
+  again inside their checkout, so their quotes are indicative only, can only
+  be selected for a session on the same provider, and never reach the
+  checkout. `GET /v1/quotes/pairs` lists their pairs with
+  `quote_id_supported: false`. A firm quote from them is `400
+  firm_quote_needs_wallet`.
+- **Narrowing.** `provider=STRIPE` (or `MOONPAY`, `TRANSAK`, `ANCHOR`) asks
+  only that provider; `anchor_domain` asks only that anchor; `session_id`
+  asks only the session's provider.
+
+In the SDK, `bestQuote(list)` returns the quote Rampart ranked first and
+`quotesFrom(list, "STRIPE")` one provider's.
+
 ### MoonPay (buy or sell)
 
 The service returns a **signed** widget URL with `externalTransactionId` set to
@@ -440,6 +544,7 @@ signatures, so the API key never leaves the project's server.
 | `GET` | `/v1/sessions` | List/filter a project's sessions (`status`, `provider`, `wallet_address`, `external_reference`; cursor `starting_after`) | ✅ |
 | `GET` | `/v1/sessions/:id/events` | Status history and the provider events received | ✅ |
 | `POST` | `/v1/sessions/:id/anchor/auth` | Submit the wallet-signed SEP-10 challenge; passes the bound [quote](#quotes-sep-38)'s `quote_id` to SEP-24 when the anchor takes it | ✅ |
+| `POST` | `/v1/sessions/:id/anchor/customer` | SEP-6: send the customer's SEP-9 fields to the anchor's SEP-12 server (passed through, not stored), then ask for the deposit or withdrawal again | ✅ |
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
 | `GET` | `/v1/quotes` | Normalized, signed [quotes](#quotes-sep-38) for a trade or a session: SEP-38 anchors (live) or the sandbox (test) | ✅ |
@@ -449,9 +554,9 @@ signatures, so the API key never leaves the project's server.
 | `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
 | `POST` | `/v1/sponsorships/:id/submit` | Submit the onboarding signed by the wallet and the sponsor; checked again first | ✅ |
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
-| `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
+| `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../anchor/customer` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
 | `GET` | `/v1/receipts?wallet=G…` | Public, no key: a wallet's recorded on-chain receipts, for the [receipts explorer](#receipts-explorer) (CORS enabled) | ✅ |
-| `POST` | `/webhooks/stripe` · `/webhooks/moonpay` | Inbound provider webhooks (verified, deduplicated) | ✅ |
+| `POST` | `/webhooks/stripe` · `/webhooks/moonpay` · `/webhooks/transak` | Inbound provider webhooks (verified, deduplicated) | ✅ |
 
 `next_action` tells the project what the user or wallet has to do next:
 
@@ -929,6 +1034,9 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 | `HORIZON_URL`, `USDC_ISSUER` | | Overrides; default to SDF Horizon and Circle's issuer |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Onramp API + webhook signing secret |
 | `MOONPAY_PUBLISHABLE_KEY`, `MOONPAY_SECRET_KEY`, `MOONPAY_WEBHOOK_KEY` | for MoonPay | Widget, URL signing, webhook verification |
+| `TRANSAK_API_KEY`, `TRANSAK_API_SECRET` | for Transak (both or neither) | Widget and quotes; the secret only reaches Transak's token endpoint |
+| `TRANSAK_ENV` | `STAGING` | `STAGING` (global-stg / api-stg.transak.com) or `PRODUCTION`; `TRANSAK_WIDGET_URL` and `TRANSAK_API_URL` override the hosts |
+| `TRANSAK_NETWORK` | `stellar` | Transak's network name for Stellar |
 | `MOONPAY_BUY_URL`, `MOONPAY_SELL_URL` | | Sandbox by default |
 | `MOONPAY_CURRENCY_USDC`, `MOONPAY_CURRENCY_XLM` | | MoonPay currency codes for Stellar assets |
 | `ANCHOR_DOMAINS` | for anchors | Comma-separated allowlist (default `testanchor.stellar.org`) |
@@ -1023,9 +1131,11 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 
 **Phase 3: production**
 - [x] SEP-38 quotes from anchors and the sandbox, bound to sessions, with `quote_id` passed to SEP-24
-- [ ] Quote comparison with Stripe and MoonPay quotes
-- [ ] Transak adapter
-- [ ] SEP-6 (non-interactive) and SEP-31 (cross-border) anchors
+- [x] Quote comparison across anchors, Stripe and MoonPay (and Transak), ranked best first
+- [x] Transak adapter: buy and sell widget, JWT-signed webhooks, order polling and quotes
+- [x] SEP-6 (non-interactive) anchors, with SEP-12 KYC passed through
+- [ ] SEP-31 (cross-border) anchors
+- [ ] SEP-6 quotes (`deposit-exchange`, `withdraw-exchange`)
 - [ ] Dashboard for project operators (sessions, failures, delivery logs)
 - [ ] Metrics and alerting on stuck sessions
 - [ ] Receipts contract on mainnet, with the admin on a multisig

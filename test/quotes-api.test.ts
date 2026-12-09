@@ -176,9 +176,14 @@ describe("listing quotes", () => {
     }
   });
 
-  it("refuses live firm quotes outside an anchor sign-in, and providers that don't quote", async () => {
+  it("refuses live firm quotes outside an anchor sign-in, and says when a named provider can't quote", async () => {
     expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", type: "firm" })).body.error.code).toBe("firm_quote_needs_wallet");
-    expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", provider: "STRIPE" })).body.error.code).toBe("provider_has_no_quotes");
+    expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", type: "firm", provider: "STRIPE" })).body.error.message).toMatch(/prices again at checkout/);
+    // Stripe isn't configured here: no quote, and an error saying why, not a failed request.
+    const stripe = await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", provider: "STRIPE" });
+    expect(stripe.status).toBe(200);
+    expect(stripe.body.data).toEqual([]);
+    expect(stripe.body.errors).toEqual([expect.objectContaining({ provider: "STRIPE", code: "provider_cannot_quote" })]);
     expect((await quotes(f.liveKey, { direction: "ON", fiat_amount: "10", crypto_amount: "5" })).body.error.code).toBe("one_amount");
   });
 });

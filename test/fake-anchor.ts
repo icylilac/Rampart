@@ -8,6 +8,9 @@ import { Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
  * with the responses recorded in test/fixtures/testanchor. Install it with
  * vi.stubGlobal("fetch", anchor.fetch). Each test can change what it says.
  * Firm quotes it gives can be read back with GET /sep38/quote/:id.
+ * SEP-6 (/sep6) and SEP-12 (/sep12) are faked too, with KYC that can be
+ * required, pending or denied, and Horizon answers for any account, so a
+ * SEP-6 withdrawal can build its payment.
  */
 
 const fixtures = join(__dirname, "fixtures", "testanchor");
@@ -38,6 +41,18 @@ export function fakeAnchor() {
     quoteRequests: [] as Json[],
     interactiveRequests: [] as Json[],
     quotesIssued: 0,
+    /** SEP-6: what GET /deposit and /withdraw say about the customer. "accepted" lets them through. */
+    kyc: "accepted" as "needed" | "pending" | "denied" | "accepted",
+    /** The SEP-9 fields asked for while KYC is "needed". */
+    kycFields: ["first_name", "last_name", "email_address"],
+    /** What KYC becomes after a PUT /customer. */
+    kycAfterPut: "accepted" as "pending" | "accepted",
+    /** Every SEP-6 request (kind and query) and SEP-12 PUT body, in order. */
+    sep6Requests: [] as { kind: string; query: Json }[],
+    customerPuts: [] as Json[],
+    /** GET /sep6/transaction answers, by id; by default pending_user_transfer_start. */
+    sep6Transaction: null as ((id: string) => Json) | null,
+    withdrawAccount: Keypair.random().publicKey(),
   };
 
   const toml = () =>
@@ -46,6 +61,8 @@ export function fakeAnchor() {
       `NETWORK_PASSPHRASE = "${Networks.TESTNET}"`,
       `WEB_AUTH_ENDPOINT = "https://${ANCHOR_DOMAIN}/auth"`,
       `TRANSFER_SERVER_SEP0024 = "https://${ANCHOR_DOMAIN}/sep24"`,
+      `TRANSFER_SERVER = "https://${ANCHOR_DOMAIN}/sep6"`,
+      `KYC_SERVER = "https://${ANCHOR_DOMAIN}/sep12"`,
       ...(state.quoteServer ? [`ANCHOR_QUOTE_SERVER = "https://${ANCHOR_DOMAIN}/sep38"`] : []),
     ].join("\n");
 
@@ -71,8 +88,19 @@ export function fakeAnchor() {
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+    if (url.hostname === "horizon-testnet.stellar.org") {
+      const account = /^\/accounts\/(G[A-Z2-7]{55})$/.exec(url.pathname);
+      return account ? json(200, { id: account[1], sequence: "1", balances: [] }) : json(404, { error: "no fake for horizon" });
+    }
     if (url.hostname !== ANCHOR_DOMAIN) return json(404, { error: `no fake for ${url.hostname}` });
-    const body = init?.body ? (JSON.parse(String(init.body)) as Json) : {};
+    const raw = init?.body ? String(init.body) : "";
+    let body: Json = {};
+    try {
+      body = raw ? (JSON.parse(raw) as Json) : {};
+    } catch {
+      body = Object.fromEntries(new URLSearchParams(raw));
+    }
+    const authed = Boolean((init?.headers as Record<string, string> | undefined)?.Authorization);
     switch (`${init?.method ?? "GET"} ${url.pathname}`) {
       case "GET /.well-known/stellar.toml":
         return new Response(toml(), { status: 200 });
@@ -111,6 +139,44 @@ export function fakeAnchor() {
       case "POST /sep24/transactions/withdraw/interactive":
         state.interactiveRequests.push(body);
         return json(200, { type: "interactive_customer_info_needed", url: `https://${ANCHOR_DOMAIN}/interactive?n=${state.interactiveRequests.length}`, id: "tx-1" });
+    }
+    switch (`${init?.method ?? "GET"} ${url.pathname}`) {
+      case "GET /sep6/info":
+        return json(200, { deposit: { USDC: { enabled: true } }, withdraw: { USDC: { enabled: true, types: { bank_account: { fields: {} } } } } });
+      case "GET /sep6/deposit":
+      case "GET /sep6/withdraw": {
+        if (!authed) return json(403, { type: "authentication_required" });
+        const kind = url.pathname.endsWith("deposit") ? "deposit" : "withdraw";
+        state.sep6Requests.push({ kind, query: Object.fromEntries(url.searchParams) });
+        if (state.kyc === "needed") return json(403, { type: "non_interactive_customer_info_needed", fields: state.kycFields });
+        if (state.kyc === "pending" || state.kyc === "denied") {
+          return json(403, { type: "customer_info_status", status: state.kyc, more_info_url: `https://${ANCHOR_DOMAIN}/kyc-status` });
+        }
+        const id = `sep6-${kind}-${state.sep6Requests.length}`;
+        if (kind === "deposit") {
+          return json(200, {
+            id,
+            instructions: {
+              "organization.bank_number": { value: "121122676", description: "US bank routing number" },
+              "organization.bank_account_number": { value: "13719713158835300", description: "US bank account number" },
+            },
+            how: "Make a payment to Bank: 121122676 Account: 13719713158835300",
+            eta: 3600,
+            extra_info: { message: "Use the transaction id as the reference." },
+          });
+        }
+        return json(200, { id, account_id: state.withdrawAccount, memo_type: "id", memo: "48151623" });
+      }
+      case "GET /sep6/transaction": {
+        if (!authed) return json(403, { type: "authentication_required" });
+        const id = url.searchParams.get("id")!;
+        return json(200, { transaction: state.sep6Transaction ? state.sep6Transaction(id) : { id, kind: "deposit", status: "pending_user_transfer_start" } });
+      }
+      case "PUT /sep12/customer":
+        if (!authed) return json(403, { error: "authentication required" });
+        state.customerPuts.push(body);
+        state.kyc = state.kycAfterPut;
+        return json(202, { id: "customer-1" });
     }
     const read = /^\/sep38\/quote\/([^/]+)$/.exec(url.pathname);
     if ((init?.method ?? "GET") === "GET" && read) {

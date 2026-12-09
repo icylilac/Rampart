@@ -14,6 +14,7 @@ import {
   refreshSession,
   sessionEvents,
   submitAnchorAuth,
+  submitCustomerInfo,
   submitTransaction,
 } from "./engine/sessions";
 import { requireApiKey, requireClientSecret } from "./http/auth";
@@ -57,7 +58,7 @@ const amount = z.union([z.number(), z.string().regex(/^\d+(\.\d+)?$/)]).transfor
 const createSessionBody = z
   .object({
     direction: z.enum(["ON", "OFF"]),
-    provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+    provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
     wallet_address: z.string().trim(),
     asset: z.string().trim().default("USDC"),
     fiat_currency: z.string().trim().length(3).optional(),
@@ -65,6 +66,8 @@ const createSessionBody = z
     crypto_amount: amount.optional(),
     external_reference: z.string().trim().min(1).max(200).optional(),
     anchor_domain: z.string().trim().optional(),
+    /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
+    anchor_flow: z.enum(["sep24", "sep6"]).optional(),
     redirect_url: returnUrl.optional(),
     customer_ip: z.string().ip().optional(),
     lang: z.string().trim().max(10).optional(),
@@ -102,7 +105,7 @@ const preflightBody = z
 
 const listQuery = z.object({
   status: z.enum(["CREATED", "AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING", "COMPLETED", "FAILED", "EXPIRED", "REFUNDED"]).optional(),
-  provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+  provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
   wallet_address: z.string().optional(),
   external_reference: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -122,7 +125,7 @@ const quotesQuery = z
     fiat_currency: z.string().trim().length(3).optional(),
     fiat_amount: quoteAmount.optional(),
     crypto_amount: quoteAmount.optional(),
-    provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+    provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
     anchor_domain: z.string().trim().optional(),
     type: z.enum(["indicative", "firm"]).default("indicative"),
   })
@@ -163,6 +166,15 @@ const receiptsQuery = z
   .strict();
 
 const signedXdrBody = z.object({ signed_xdr: z.string().min(1) }).strict();
+
+/** SEP-9 customer fields for a SEP-6 anchor: passed through to its SEP-12 server, never stored. */
+const customerInfoBody = z
+  .object({
+    fields: z
+      .record(z.string().regex(/^[a-z0-9_.]{1,64}$/, "SEP-9 field names are lower case, like first_name or bank_account_number."), z.string().max(1000))
+      .refine((f) => Object.keys(f).length > 0 && Object.keys(f).length <= 50, "Give between 1 and 50 fields."),
+  })
+  .strict();
 const idParams = z.object({ id: z.string().uuid() });
 
 // ------------------------------------------------------------------ server
@@ -334,6 +346,7 @@ export function buildServer(): FastifyInstance {
         cryptoAmount: b.crypto_amount,
         externalReference: b.external_reference,
         anchorDomain: b.anchor_domain,
+        anchorFlow: b.anchor_flow,
         redirectUrl: b.redirect_url,
         customerIp: b.customer_ip ?? request.ip,
         lang: b.lang,
@@ -388,6 +401,13 @@ export function buildServer(): FastifyInstance {
       return serializeSession(await submitAnchorAuth(await getSession(caller, id), signed_xdr));
     });
 
+    app.post("/v1/sessions/:id/anchor/customer", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const { fields } = customerInfoBody.parse(request.body);
+      return serializeSession(await submitCustomerInfo(await getSession(caller, id), fields));
+    });
+
     app.post("/v1/sessions/:id/transactions", async (request) => {
       const caller = await requireApiKey(request);
       const { id } = idParams.parse(request.params);
@@ -399,7 +419,7 @@ export function buildServer(): FastifyInstance {
     app.get("/v1/quotes", async (request) => {
       const caller = await requireApiKey(request);
       const q = quotesQuery.parse(request.query);
-      const { data, errors } = await listQuotes(caller, {
+      const { data, errors, best_quote_id, ranking } = await listQuotes(caller, {
         sessionId: q.session_id,
         direction: q.direction,
         asset: q.asset,
@@ -410,7 +430,7 @@ export function buildServer(): FastifyInstance {
         anchorDomain: q.anchor_domain,
         type: q.type,
       });
-      return { object: "list", data, errors };
+      return { object: "list", data, errors, best_quote_id, ranking };
     });
 
     // What can be quoted: the sandbox's pairs (test keys) or each allowed anchor's, and whether a quote's id reaches the flow.
@@ -480,6 +500,15 @@ export function buildServer(): FastifyInstance {
     );
 
     app.post(
+      "/v1/client/sessions/:id/anchor/customer",
+      clientRoute(async (request) => {
+        const { id } = idParams.parse(request.params);
+        const { fields } = customerInfoBody.parse(request.body);
+        return serializeSession(await submitCustomerInfo(await requireClientSecret(request, id), fields));
+      }),
+    );
+
+    app.post(
       "/v1/client/sessions/:id/transactions",
       clientRoute(async (request) => {
         const { id } = idParams.parse(request.params);
@@ -491,16 +520,17 @@ export function buildServer(): FastifyInstance {
     dashboardRoutes(app);
 
     // ---------------------------------------------------------------- provider webhooks
-    const webhookRoute = (id: "STRIPE" | "MOONPAY") => async (request: FastifyRequest, reply: FastifyReply) => {
+    const webhookRoute = (id: "STRIPE" | "MOONPAY" | "TRANSAK") => async (request: FastifyRequest, reply: FastifyReply) => {
       const p = providerFor(id);
       if (!p.parseWebhook || request.rawBody === undefined) throw badRequest("invalid_webhook", "Expected a JSON webhook body.");
-      const parsed = p.parseWebhook(request.rawBody, request.headers);
+      const parsed = await p.parseWebhook(request.rawBody, request.headers);
       if (!parsed) return reply.status(200).send({ received: true });
       const result = await ingestEvent(id, parsed, request.body);
       return reply.status(200).send({ received: true, outcome: result.outcome });
     };
     app.post("/webhooks/stripe", webhookRoute("STRIPE"));
     app.post("/webhooks/moonpay", webhookRoute("MOONPAY"));
+    app.post("/webhooks/transak", webhookRoute("TRANSAK"));
 
     // ---------------------------------------------------------------- sandbox checkout page
     app.get("/sandbox/checkout/:id", async (request, reply) => {

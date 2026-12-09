@@ -106,6 +106,8 @@ enum Direction {
 enum Provider {
   STRIPE
   MOONPAY
+  /// Transak widget: buy and sell on Stellar.
+  TRANSAK
   ANCHOR
   /// Simulated provider used by test-mode keys.
   SANDBOX

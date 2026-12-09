@@ -1,7 +1,10 @@
 /** Mirrors the Rampart API objects (snake_case, amounts as decimal strings). */
 
 export type Direction = "ON" | "OFF";
-export type Provider = "STRIPE" | "MOONPAY" | "ANCHOR" | "SANDBOX";
+export type Provider = "STRIPE" | "MOONPAY" | "TRANSAK" | "ANCHOR" | "SANDBOX";
+
+/** Providers that quote: anchors over SEP-38, the sandbox, and the card providers' published prices. */
+export type QuoteProvider = "ANCHOR" | "SANDBOX" | "STRIPE" | "MOONPAY" | "TRANSAK";
 export type SessionStatus =
   | "CREATED"
   | "AWAITING_USER"
@@ -43,6 +46,16 @@ export type NextAction =
       memo: string | null;
       memo_type: string | null;
     }
+  /** SEP-6 deposit: show the user where to send the fiat. */
+  | {
+      type: "deposit_instructions";
+      instructions: { key: string; value: string; description: string | null }[];
+      how: string | null;
+      eta_seconds: number | null;
+      message: string | null;
+    }
+  /** SEP-6: the anchor needs these SEP-9 fields (`sessions.provideCustomerInfo`), or is reviewing them. */
+  | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
   | { type: "none" };
 
 export type OnchainCheck = {
@@ -85,6 +98,8 @@ export type RampSession = {
   crypto_amount: string | null;
   external_reference: string | null;
   anchor_domain: string | null;
+  /** ANCHOR sessions: "sep24" (interactive) or "sep6" (non-interactive). Null for other providers. */
+  anchor_flow: "sep24" | "sep6" | null;
   next_action: NextAction;
   stellar_tx_hash: string | null;
   onchain_verified: boolean | null;
@@ -116,6 +131,8 @@ export type CreateSessionParams = {
   /** Your own id for this ramp. Sending the same one again returns the same session. */
   external_reference?: string;
   anchor_domain?: string;
+  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive: deposit instructions, no popup). */
+  anchor_flow?: "sep24" | "sep6";
   redirect_url?: string;
   customer_ip?: string;
   lang?: string;
@@ -242,7 +259,7 @@ export type Quote = {
   object: "quote";
   /** Rampart's id for this quote (rq_...). */
   id: string;
-  provider: "ANCHOR" | "SANDBOX";
+  provider: QuoteProvider;
   anchor_domain: string | null;
   type: QuoteType;
   direction: Direction;
@@ -289,11 +306,28 @@ export type ListQuotesParams =
       type?: QuoteType;
     };
 
+/** Where a quote stands among the others for the same trade. */
+export type QuoteRanking = {
+  quote_id: string;
+  provider: QuoteProvider;
+  anchor_domain: string | null;
+  /** 1 is the best. */
+  rank: number;
+  /** How much less it buys (amount sold fixed) or more it costs (amount bought fixed) than the best, at the amount asked. */
+  shortfall: string;
+  /** The asset the shortfall is in. */
+  shortfall_asset: string;
+};
+
 export type QuoteList = {
   object: "list";
+  /** Best first. */
   data: Quote[];
-  /** Anchors that couldn't quote, and why. */
-  errors: { provider: "ANCHOR" | "SANDBOX"; anchor_domain: string | null; code: string; message: string }[];
+  /** Providers that couldn't quote, and why. */
+  errors: { provider: QuoteProvider; anchor_domain: string | null; code: string; message: string }[];
+  /** The best quote's id, or null when there is none. */
+  best_quote_id: string | null;
+  ranking: QuoteRanking[];
 };
 
 /**
@@ -304,7 +338,7 @@ export type QuoteList = {
  */
 export type QuotePair = {
   object: "quote_pair";
-  provider: "ANCHOR" | "SANDBOX";
+  provider: QuoteProvider;
   anchor_domain: string | null;
   direction: Direction;
   /** "USDC" or "XLM", as sessions take it. */

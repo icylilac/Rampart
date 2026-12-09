@@ -53,8 +53,13 @@ export function isStellarAsset(id: AssetId, asset: AssetRef): boolean {
  */
 export type QuoteType = "indicative" | "firm";
 
-/** Providers that quote. MoonPay and Stripe price inside their own checkout. */
-export type QuoteProvider = "ANCHOR" | "SANDBOX";
+/**
+ * Providers that quote. Anchors quote over SEP-38; Stripe, MoonPay and
+ * Transak publish indicative prices for their checkouts, which Rampart reads
+ * so every route can be compared. Only anchor (and sandbox) quotes can be
+ * carried into the provider's flow.
+ */
+export type QuoteProvider = "ANCHOR" | "SANDBOX" | "STRIPE" | "MOONPAY" | "TRANSAK";
 
 export type QuoteFee = {
   total: string;
@@ -210,4 +215,57 @@ export function quoteDifferences(a: NormalizedQuote, b: NormalizedQuote): string
   if ((a.fee === null) !== (b.fee === null) || (a.fee && b.fee && (a.fee.asset !== b.fee.asset || !sameAmount(a.fee.total, b.fee.total)))) out.push("fee");
   if (!sameInstant(a.expires_at, b.expires_at)) out.push("expires_at");
   return out;
+}
+
+// ------------------------------------------------------------------ comparing quotes for one trade
+
+/**
+ * Whether quote `a` is better for the user than quote `b`, both for the same
+ * pair: negative when it is. Compared by rate, what each unit sold buys, so
+ * a provider that adds its fee on top of the amount asked (and so sells a
+ * little more) still compares fairly. When every quote sells the same
+ * amount this is simply "more bought wins". Exact: cross-multiplied in units.
+ */
+export function betterQuote(a: Pick<NormalizedQuote, "sell_amount" | "buy_amount">, b: Pick<NormalizedQuote, "sell_amount" | "buy_amount">): number {
+  const ra = rateOf(a);
+  const rb = rateOf(b);
+  if (!ra || !rb) return !ra ? (!rb ? 0 : 1) : -1;
+  // a.buy / a.sell vs b.buy / b.sell: higher is better.
+  const left = ra.buy * rb.sell;
+  const right = rb.buy * ra.sell;
+  return left > right ? -1 : left < right ? 1 : 0;
+}
+
+function rateOf(q: Pick<NormalizedQuote, "sell_amount" | "buy_amount">): { sell: bigint; buy: bigint } | null {
+  try {
+    const sell = toUnits(q.sell_amount);
+    const buy = toUnits(q.buy_amount);
+    return sell > 0n && buy > 0n ? { sell, buy } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Quotes for one trade, best first, with each one's shortfall against the
+ * best at the amount asked: how much less it buys (sell fixed) or how much
+ * more it costs (buy fixed), in the asset that moves. Ties keep their order.
+ * Quotes whose amounts can't be read sink.
+ */
+export function rankQuotes<Q extends Pick<NormalizedQuote, "sell_amount" | "buy_amount" | "buy_asset" | "sell_asset">>(
+  quotes: readonly Q[],
+  fixed: "sell" | "buy",
+): { quote: Q; rank: number; shortfall: string; shortfall_asset: AssetId }[] {
+  const sorted = quotes.map((q, i) => ({ q, i })).sort((a, b) => betterQuote(a.q, b.q) || a.i - b.i);
+  const best = sorted[0] ? rateOf(sorted[0].q) : null;
+  return sorted.map(({ q }, i) => {
+    const asset = fixed === "sell" ? q.buy_asset : q.sell_asset;
+    const r = rateOf(q);
+    let shortfall = 0n;
+    if (best && r) {
+      // At the best quote's fixed amount: what this one would buy, or what it would cost.
+      shortfall = fixed === "sell" ? best.buy - (best.sell * r.buy) / r.sell : (best.buy * r.sell) / r.buy - best.sell;
+    }
+    return { quote: q, rank: i + 1, shortfall: fromUnits(shortfall < 0n ? 0n : shortfall), shortfall_asset: asset };
+  });
 }

@@ -40,7 +40,7 @@ integration, and hits the same failures:
 | **Status stuck at "pending"** | A webhook was missed and the user never sees completion. | Every session is also polled by a reconciler; the provider's current state wins. |
 | **Out-of-order webhooks** | A late "pending" overwrites "completed". | One state machine: webhooks can't move a session backwards, and finished sessions stay finished. |
 | **"Completed" but nothing arrived** | Provider says done; the wallet disagrees. | Deliveries are independently verified on Stellar (transaction, destination, asset, amount, memo). |
-| **Five providers, five status vocabularies** | Every project maps statuses by hand. | Stripe, MoonPay and SEP-24 statuses map to one lifecycle. |
+| **Five providers, five status vocabularies** | Every project maps statuses by hand. | Stripe, MoonPay, Transak, SEP-24 and SEP-6 statuses map to one lifecycle. |
 
 ## What it does
 
@@ -61,10 +61,12 @@ integration, and hits the same failures:
 | **Stripe Crypto Onramp** | ✓ | — | USDC, XLM | USD, EUR | `POST /v1/crypto/onramp_sessions` with `destination_network=stellar`; embedded widget via `client_secret`; `crypto.onramp_session.updated` webhooks |
 | **SEP-24 anchors** | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth (wallet signs) → SEP-24 interactive deposit/withdraw → `GET /transaction` |
 | **MoonPay** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Signed widget URLs (buy/sell), `externalTransactionId` = session id, `Moonpay-Signature-V2` webhooks |
+| **Transak** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Widget URL with `partnerOrderId` = session id and the wallet locked; webhooks are an HS256 JWT under the partner access token; `GET /partners/api/v2/order/:id` |
 
 Notes:
 - Stripe's Onramp API is in public preview, needs Stripe approval, and serves US (excluding Hawaii) and EU customers.
 - MoonPay requires a **memo** on Stellar deposits. Currency codes (`usdc_xlm`, `xlm`) are configurable; confirm them against your MoonPay account.
+- Transak's access token comes from `POST /partners/api/v2/refresh-token` with the API secret. Rampart keeps it in memory, refreshes it five minutes before it expires or when Transak refuses it, and uses it both to read orders and to verify webhooks (a webhook that doesn't verify under the held token is tried once more under a fresh one). Transak names the order in its first webhook; until then a Transak session has nothing to poll. The network name (`stellar`) is configurable; confirm it against your Transak account.
 - SEP-24 anchors decide their own fiat rails, KYC and limits. `pnpm run anchor:check` shows what an anchor supports.
 
 ## Architecture
@@ -500,7 +502,7 @@ signatures, so the API key never leaves the project's server.
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
 | `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
 | `GET` | `/v1/receipts?wallet=G…` | Public, no key: a wallet's recorded on-chain receipts, for the [receipts explorer](#receipts-explorer) (CORS enabled) | ✅ |
-| `POST` | `/webhooks/stripe` · `/webhooks/moonpay` | Inbound provider webhooks (verified, deduplicated) | ✅ |
+| `POST` | `/webhooks/stripe` · `/webhooks/moonpay` · `/webhooks/transak` | Inbound provider webhooks (verified, deduplicated) | ✅ |
 
 `next_action` tells the project what the user or wallet has to do next:
 
@@ -978,6 +980,9 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 | `HORIZON_URL`, `USDC_ISSUER` | | Overrides; default to SDF Horizon and Circle's issuer |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | for Stripe | Onramp API + webhook signing secret |
 | `MOONPAY_PUBLISHABLE_KEY`, `MOONPAY_SECRET_KEY`, `MOONPAY_WEBHOOK_KEY` | for MoonPay | Widget, URL signing, webhook verification |
+| `TRANSAK_API_KEY`, `TRANSAK_API_SECRET` | for Transak (both or neither) | Widget and quotes; the secret only reaches Transak's token endpoint |
+| `TRANSAK_ENV` | `STAGING` | `STAGING` (global-stg / api-stg.transak.com) or `PRODUCTION`; `TRANSAK_WIDGET_URL` and `TRANSAK_API_URL` override the hosts |
+| `TRANSAK_NETWORK` | `stellar` | Transak's network name for Stellar |
 | `MOONPAY_BUY_URL`, `MOONPAY_SELL_URL` | | Sandbox by default |
 | `MOONPAY_CURRENCY_USDC`, `MOONPAY_CURRENCY_XLM` | | MoonPay currency codes for Stellar assets |
 | `ANCHOR_DOMAINS` | for anchors | Comma-separated allowlist (default `testanchor.stellar.org`) |
@@ -1073,7 +1078,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 **Phase 3: production**
 - [x] SEP-38 quotes from anchors and the sandbox, bound to sessions, with `quote_id` passed to SEP-24
 - [x] Quote comparison across anchors, Stripe and MoonPay (and Transak), ranked best first
-- [ ] Transak adapter
+- [x] Transak adapter: buy and sell widget, JWT-signed webhooks, order polling and quotes
 - [ ] SEP-6 (non-interactive) and SEP-31 (cross-border) anchors
 - [ ] Dashboard for project operators (sessions, failures, delivery logs)
 - [ ] Metrics and alerting on stuck sessions

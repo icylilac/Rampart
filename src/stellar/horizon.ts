@@ -39,7 +39,8 @@ export type HorizonOperation = {
 export class HorizonClient {
   constructor(
     private readonly baseUrl = horizonUrl(),
-    private readonly fetchImpl: FetchLike = fetch,
+    // Looked up on each call, so tests can stand in for Horizon with a stubbed global fetch.
+    private readonly fetchImpl: FetchLike = (url, init) => fetch(url, init),
   ) {}
 
   private async get<T>(path: string): Promise<T | null> {

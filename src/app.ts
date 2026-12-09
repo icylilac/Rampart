@@ -399,7 +399,7 @@ export function buildServer(): FastifyInstance {
     app.get("/v1/quotes", async (request) => {
       const caller = await requireApiKey(request);
       const q = quotesQuery.parse(request.query);
-      const { data, errors } = await listQuotes(caller, {
+      const { data, errors, best_quote_id, ranking } = await listQuotes(caller, {
         sessionId: q.session_id,
         direction: q.direction,
         asset: q.asset,
@@ -410,7 +410,7 @@ export function buildServer(): FastifyInstance {
         anchorDomain: q.anchor_domain,
         type: q.type,
       });
-      return { object: "list", data, errors };
+      return { object: "list", data, errors, best_quote_id, ranking };
     });
 
     // What can be quoted: the sandbox's pairs (test keys) or each allowed anchor's, and whether a quote's id reaches the flow.

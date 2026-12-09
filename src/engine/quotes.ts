@@ -4,6 +4,7 @@ import { anchorDomains, config } from "../config";
 import {
   canonicalAmount,
   fiatAssetId,
+  rankQuotes,
   sameAmount,
   stellarAssetId,
   type NormalizedQuote,
@@ -15,7 +16,7 @@ import {
 import { hmacHex, safeEqual } from "../lib/crypto";
 import { db } from "../lib/db";
 import { ApiError, badRequest, notFound } from "../lib/errors";
-import { anchorProvider } from "../providers/registry";
+import { anchorProvider, quotingProviders } from "../providers/registry";
 import type { NextAction, QuoteIntent, QuoteOutcome } from "../providers/types";
 import { sandboxQuote, sandboxQuotePairs } from "../providers/sandbox-quotes";
 import { resolveAsset, type AssetRef } from "../stellar/network";
@@ -163,13 +164,42 @@ export function sessionTrade(s: RampSession): Trade {
   });
 }
 
+/** Where a quote stands among the others for the same trade. */
+export type QuoteRanking = { quote_id: string; provider: QuoteProvider; anchor_domain: string | null; rank: number; shortfall: string; shortfall_asset: string };
+
+export type QuoteList = { data: SignedQuote[]; errors: QuoteError[]; best_quote_id: string | null; ranking: QuoteRanking[] };
+
+/** Orders quotes best first for the trade's fixed side, and says by how much each one trails the best. */
+export function compareQuotes(quotes: SignedQuote[], trade: Trade): Pick<QuoteList, "data" | "best_quote_id" | "ranking"> {
+  const ranked = rankQuotes(quotes, trade.sellAmount !== undefined ? "sell" : "buy");
+  return {
+    data: ranked.map((r) => r.quote),
+    best_quote_id: ranked[0]?.quote.id ?? null,
+    ranking: ranked.map((r) => ({
+      quote_id: r.quote.id,
+      provider: r.quote.provider,
+      anchor_domain: r.quote.anchor_domain,
+      rank: r.rank,
+      shortfall: r.shortfall,
+      shortfall_asset: r.shortfall_asset,
+    })),
+  };
+}
+
+const errorOf = (provider: QuoteProvider, anchorDomain: string | null, e: unknown): QuoteError => {
+  if (!(e instanceof ApiError)) throw e;
+  return { provider, anchor_domain: anchorDomain, code: e.code, message: e.message };
+};
+
 /**
- * Quotes for a trade, signed for the caller. Live keys ask every allowed
- * anchor that publishes a SEP-38 quote server; test keys get the sandbox's.
- * An anchor that can't quote is listed under `errors`, not thrown, so one
- * anchor being down doesn't hide the others' quotes.
+ * Quotes for a trade, signed for the caller, best first. Live keys ask every
+ * allowed anchor that publishes a SEP-38 quote server and every configured
+ * card provider that prices the trade (Stripe, MoonPay, Transak), all at
+ * once; test keys get the sandbox's. A provider that can't quote is listed
+ * under `errors`, not thrown, so one being down doesn't hide the others.
+ * `provider` (or the session's) narrows it to one.
  */
-export async function listQuotes(caller: Caller, req: QuoteRequest, now = new Date()): Promise<{ data: SignedQuote[]; errors: QuoteError[] }> {
+export async function listQuotes(caller: Caller, req: QuoteRequest, now = new Date()): Promise<QuoteList> {
   let trade: Trade;
   let session: RampSession | null = null;
   if (req.sessionId) {
@@ -195,31 +225,51 @@ export async function listQuotes(caller: Caller, req: QuoteRequest, now = new Da
   if (!caller.livemode) {
     if (!config().SANDBOX_ENABLED) throw new ApiError(403, "test_mode_disabled", "Test mode is disabled on this deployment.");
     const q = sandboxQuote({ direction: trade.direction, asset: trade.asset, fiatCurrency: trade.fiatCurrency, sellAmount: trade.sellAmount, buyAmount: trade.buyAmount, type: req.type }, now);
-    return { data: [signQuote(q, ctx, now)], errors: [] };
+    return { ...compareQuotes([signQuote(q, ctx, now)], trade), errors: [] };
   }
 
-  if (provider && provider !== "ANCHOR") {
-    throw badRequest("provider_has_no_quotes", `${provider} prices inside its own checkout; only SEP-38 anchors (ANCHOR) give quotes.`);
-  }
   if (req.type === "firm") {
     throw badRequest(
       "firm_quote_needs_wallet",
-      "Anchors give firm quotes only to a signed-in wallet. Select an indicative quote for the session; Rampart asks the anchor for a firm one when the wallet signs in.",
+      provider && provider !== "ANCHOR"
+        ? `${provider} prices again at checkout, so it gives no firm quotes. Ask for indicative ones.`
+        : "Anchors give firm quotes only to a signed-in wallet. Select an indicative quote for the session; Rampart asks the anchor for a firm one when the wallet signs in.",
     );
   }
-  const domains = session ? [session.anchorDomain ?? ""] : req.anchorDomain ? [req.anchorDomain.trim().toLowerCase()] : anchorDomains();
-  const data: SignedQuote[] = [];
-  const errors: QuoteError[] = [];
-  for (const domain of domains) {
-    try {
-      const q = await anchorProvider().indicativeQuote(domain, trade);
-      data.push(signQuote(q, ctx, now));
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e;
-      errors.push({ provider: "ANCHOR", anchor_domain: domain || null, code: e.code, message: e.message });
+  if (provider === "SANDBOX") throw badRequest("sandbox_requires_test_key", "The SANDBOX provider is only available with an rk_test_ key.");
+
+  const asks: Promise<SignedQuote | QuoteError>[] = [];
+  if (!provider || provider === "ANCHOR") {
+    const domains = session ? [session.anchorDomain ?? ""] : req.anchorDomain ? [req.anchorDomain.trim().toLowerCase()] : anchorDomains();
+    for (const domain of domains) {
+      asks.push(
+        anchorProvider()
+          .indicativeQuote(domain, trade)
+          .then((q) => signQuote(q, ctx, now))
+          .catch((e: unknown) => errorOf("ANCHOR", domain || null, e)),
+      );
     }
   }
-  return { data, errors };
+  if (provider !== "ANCHOR" && !req.anchorDomain) {
+    for (const p of quotingProviders()) {
+      if (provider && p.id !== provider) continue;
+      if (!p.quotes(trade)) {
+        // Only worth saying when this provider was asked for by name.
+        if (provider) asks.push(Promise.resolve(errorOf(p.id, null, badRequest("provider_cannot_quote", `${p.id} doesn't price this trade on this deployment.`))));
+        continue;
+      }
+      asks.push(
+        p
+          .indicativeQuote(trade)
+          .then((q) => signQuote(q, ctx, now))
+          .catch((e: unknown) => errorOf(p.id, null, e)),
+      );
+    }
+  }
+  const settled = await Promise.all(asks);
+  const data = settled.filter((r): r is SignedQuote => "signature" in r);
+  const errors = settled.filter((r): r is QuoteError => !("signature" in r));
+  return { ...compareQuotes(data, trade), errors };
 }
 
 /**

@@ -116,4 +116,26 @@ export interface RampProvider {
   verify?(session: SessionContext): Promise<OnchainCheck>;
 }
 
+/** A trade to price, in SEP-38 terms: exactly one of the amounts is set, the side that is fixed. */
+export type QuoteAsk = {
+  direction: "ON" | "OFF";
+  asset: AssetRef;
+  fiatCurrency: string;
+  sellAsset: string;
+  buyAsset: string;
+  sellAmount?: string;
+  buyAmount?: string;
+};
+
+/**
+ * A provider that publishes indicative prices for its own checkout (Stripe,
+ * MoonPay, Transak). Its quotes are for comparison: they can be selected for
+ * a session on the same provider, but the provider prices again at checkout.
+ */
+export interface QuotingProvider {
+  /** Whether it can price this trade at all: configured, and the direction and asset are ones it ramps. */
+  quotes(ask: QuoteAsk): boolean;
+  indicativeQuote(ask: QuoteAsk): Promise<NormalizedQuote>;
+}
+
 export class WebhookSignatureError extends Error {}

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Reliable, non-custodial fiat on/off-ramps for Stellar.</b><br>
-  One API over Stripe, MoonPay and SEP-24 anchors, with every delivery verified on Stellar and recorded in a public contract.
+  One API over Stripe, MoonPay, Transak and SEP-24/SEP-6 anchors, with every delivery verified on Stellar and recorded in a public contract.
 </p>
 
 <p align="center">
@@ -38,7 +38,8 @@ to the end, verifies the result on Stellar and writes a public receipt.
 
 | | |
 |---|---|
-| **One API** | Stripe Crypto Onramp, MoonPay and any SEP-24 anchor behind one session API and one status lifecycle. |
+| **One API** | Stripe Crypto Onramp, MoonPay, Transak and any SEP-24 or SEP-6 anchor behind one session API and one status lifecycle. |
+| **Best route** | One quote call asks every anchor and card provider at once and ranks them by what the user actually gets. |
 | **Checks before paying** | Pre-flight catches unfunded accounts and missing trustlines and returns the fix as a transaction to sign. |
 | **Sponsored onboarding** | A project can pay a new wallet's account and trustline reserves, so users start with zero XLM. |
 | **Quotes** | SEP-38 prices from anchors in one shape, bound to the session so they can't be swapped, expired or altered. |
@@ -53,7 +54,7 @@ to the end, verifies the result on Stellar and writes a public receipt.
 flowchart LR
   App["Your app"] -- "API key" --> R["Rampart"]
   R -- "pre-flight" --> W["User's wallet"]
-  R --> P["Stripe · MoonPay · SEP-24 anchors"]
+  R --> P["Stripe · MoonPay · Transak · SEP-24 / SEP-6 anchors"]
   P -- "webhooks + polling" --> R
   R -- "verify delivery" --> H["Stellar"]
   R -- "record receipt" --> C["ramp-receipts contract"]
@@ -63,7 +64,8 @@ flowchart LR
 1. **Create a session.** Your backend asks for an on- or off-ramp. Rampart checks
    the wallet first and, if needed, returns what to fix or sponsor.
 2. **The user pays.** KYC and payment happen with the licensed provider; the SDK
-   walks the user through each step and, for anchors, can lock in a quote.
+   walks the user through each step. Before it starts, one call compares every
+   route's price, and for anchors the chosen quote can be locked in.
 3. **Rampart follows through.** It tracks the session until it ends, confirms the
    funds really landed on Stellar, records a receipt on-chain and notifies your
    backend.
@@ -148,7 +150,13 @@ against Rampart without moving money.
 |---|:-:|:-:|---|
 | Stripe Crypto Onramp | ✓ | | USDC, XLM |
 | MoonPay | ✓ | ✓ | USDC, XLM |
+| Transak | ✓ | ✓ | USDC, XLM |
 | SEP-24 anchors (with SEP-38 quotes) | ✓ | ✓ | Per anchor |
+| SEP-6 anchors (no popup, SEP-12 KYC passed through) | ✓ | ✓ | Per anchor |
+
+`GET /v1/quotes` asks all of them at once and answers best first, with
+`best_quote_id` and how far each route trails it. Card providers' quotes are
+for comparing; anchors' can be bound to the session.
 
 ## Repository
 
@@ -162,13 +170,13 @@ against Rampart without moving money.
 
 ## Status
 
-- **Built:** pre-flight checks, Stripe, MoonPay and SEP-24 adapters, the session
-  API, webhooks in and out, the reconciler, test mode, the SDK, Docker, the
-  receipts contract (live on testnet), sponsored onboarding and SEP-38 quotes
-  (with the quotable pairs per anchor, and firm quotes confirmed with the
-  anchor before their `quote_id` goes into SEP-24).
-- **Next:** quote comparison across Stripe and MoonPay, more providers and anchor
-  protocols (Transak, SEP-6, SEP-31), an operator dashboard and mainnet receipts.
+- **Built:** pre-flight checks, Stripe, MoonPay, Transak, SEP-24 and SEP-6
+  adapters, the session API, webhooks in and out, the reconciler, test mode,
+  the SDK, Docker, the receipts contract (live on testnet), sponsored
+  onboarding, SEP-38 quotes (firm quotes confirmed with the anchor before
+  their `quote_id` goes into SEP-24) and route comparison across anchors,
+  Stripe, MoonPay and Transak.
+- **Next:** SEP-31 and SEP-6 quotes, an operator dashboard and mainnet receipts.
 
 ## Compliance
 

@@ -381,6 +381,55 @@ sign-in, or the sandbox's first advance) it is checked again before the
 anchor is contacted: a changed row is `409 quote_altered`, an expired firm
 quote `409 quote_expired`, and the session must still fit it.
 
+#### Comparing routes
+
+Without `provider` or `anchor_domain`, a live `GET /v1/quotes` asks every
+allow-listed anchor and every configured card provider that ramps the trade,
+all at once, and answers best first:
+
+| Provider | Where the price comes from | Fees |
+|---|---|---|
+| Anchors | SEP-38 `GET /price` | As the anchor states them |
+| Stripe | Onramp Quotes API, `GET /v1/crypto/onramp/quotes` (Stellar line) | Added on top: the quote sells `source_total_amount` |
+| MoonPay | `GET /v3/currencies/:code/buy_quote` (fees included) or `sell_quote` | Network and partner fees itemised |
+| Transak | Public pricing API, `GET /api/v1/pricing/public/quotes` | `totalFee`, with its breakdown |
+
+```json
+{
+  "object": "list",
+  "data": [{ "id": "rq_…", "provider": "ANCHOR", … }, { "id": "rq_…", "provider": "STRIPE", … }],
+  "errors": [{ "provider": "TRANSAK", "anchor_domain": null, "code": "provider_cannot_quote", "message": "…" }],
+  "best_quote_id": "rq_…",
+  "ranking": [
+    { "quote_id": "rq_…", "provider": "ANCHOR", "anchor_domain": "testanchor.stellar.org", "rank": 1, "shortfall": "0", "shortfall_asset": "stellar:USDC:G…" },
+    { "quote_id": "rq_…", "provider": "STRIPE", "anchor_domain": null, "rank": 2, "shortfall": "0.7196864", "shortfall_asset": "stellar:USDC:G…" }
+  ]
+}
+```
+
+- **Ranked by rate.** Quotes are ordered by what each unit sold buys, compared
+  exactly (cross-multiplied in 10⁻⁷ units). Stripe adds its fee on top of the
+  amount asked, so its quote sells a little more than the others; comparing
+  rates keeps that fair. `shortfall` is how much less a quote buys (amount
+  sold fixed) or more it costs (amount bought fixed) than the best, at the
+  best quote's amount.
+- **One failure hides nothing.** A provider that errors, or can't price the
+  trade, goes under `errors`; the request still succeeds. Providers that
+  don't ramp the direction or currency aren't asked (and are only listed
+  under `errors` when named with `provider`).
+- **Card quotes compare, anchors bind.** Stripe, MoonPay and Transak price
+  again inside their checkout, so their quotes are indicative only, can only
+  be selected for a session on the same provider, and never reach the
+  checkout. `GET /v1/quotes/pairs` lists their pairs with
+  `quote_id_supported: false`. A firm quote from them is `400
+  firm_quote_needs_wallet`.
+- **Narrowing.** `provider=STRIPE` (or `MOONPAY`, `TRANSAK`, `ANCHOR`) asks
+  only that provider; `anchor_domain` asks only that anchor; `session_id`
+  asks only the session's provider.
+
+In the SDK, `bestQuote(list)` returns the quote Rampart ranked first and
+`quotesFrom(list, "STRIPE")` one provider's.
+
 ### MoonPay (buy or sell)
 
 The service returns a **signed** widget URL with `externalTransactionId` set to
@@ -1023,7 +1072,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 
 **Phase 3: production**
 - [x] SEP-38 quotes from anchors and the sandbox, bound to sessions, with `quote_id` passed to SEP-24
-- [ ] Quote comparison with Stripe and MoonPay quotes
+- [x] Quote comparison across anchors, Stripe and MoonPay (and Transak), ranked best first
 - [ ] Transak adapter
 - [ ] SEP-6 (non-interactive) and SEP-31 (cross-border) anchors
 - [ ] Dashboard for project operators (sessions, failures, delivery logs)

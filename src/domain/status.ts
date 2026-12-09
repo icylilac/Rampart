@@ -82,6 +82,33 @@ export function fromMoonpay(status: string): SessionStatus | null {
   }
 }
 
+/**
+ * Transak order statuses. A sell order waits for the user's crypto in
+ * AWAITING_PAYMENT_FROM_USER, a buy for their card or bank payment.
+ */
+export function fromTransak(status: string): SessionStatus | null {
+  switch (status) {
+    case "AWAITING_PAYMENT_FROM_USER":
+      return "AWAITING_PAYMENT";
+    case "PAYMENT_DONE_MARKED_BY_USER":
+    case "PROCESSING":
+    case "PENDING_DELIVERY_FROM_TRANSAK":
+    case "ON_HOLD_PENDING_DELIVERY_FROM_TRANSAK":
+      return "PROCESSING";
+    case "COMPLETED":
+      return "COMPLETED";
+    case "REFUNDED":
+      return "REFUNDED";
+    case "EXPIRED":
+      return "EXPIRED";
+    case "CANCELLED":
+    case "FAILED":
+      return "FAILED";
+    default:
+      return null;
+  }
+}
+
 /** SEP-24 transaction statuses. */
 export function fromSep24(status: string): SessionStatus | null {
   switch (status) {

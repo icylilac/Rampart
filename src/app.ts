@@ -57,7 +57,7 @@ const amount = z.union([z.number(), z.string().regex(/^\d+(\.\d+)?$/)]).transfor
 const createSessionBody = z
   .object({
     direction: z.enum(["ON", "OFF"]),
-    provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+    provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
     wallet_address: z.string().trim(),
     asset: z.string().trim().default("USDC"),
     fiat_currency: z.string().trim().length(3).optional(),
@@ -102,7 +102,7 @@ const preflightBody = z
 
 const listQuery = z.object({
   status: z.enum(["CREATED", "AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING", "COMPLETED", "FAILED", "EXPIRED", "REFUNDED"]).optional(),
-  provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+  provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
   wallet_address: z.string().optional(),
   external_reference: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -122,7 +122,7 @@ const quotesQuery = z
     fiat_currency: z.string().trim().length(3).optional(),
     fiat_amount: quoteAmount.optional(),
     crypto_amount: quoteAmount.optional(),
-    provider: z.enum(["STRIPE", "MOONPAY", "ANCHOR", "SANDBOX"]).optional(),
+    provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
     anchor_domain: z.string().trim().optional(),
     type: z.enum(["indicative", "firm"]).default("indicative"),
   })

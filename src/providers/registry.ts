@@ -3,6 +3,7 @@ import { AnchorProvider } from "./anchor";
 import { MoonpayProvider } from "./moonpay";
 import { SandboxProvider } from "./sandbox";
 import { StripeProvider } from "./stripe";
+import { TransakProvider } from "./transak";
 import type { QuotingProvider, RampProvider } from "./types";
 
 export type LiveProvider = Exclude<Provider, "SANDBOX">;
@@ -10,6 +11,7 @@ export type LiveProvider = Exclude<Provider, "SANDBOX">;
 const live: Record<LiveProvider, RampProvider> = {
   STRIPE: new StripeProvider(),
   MOONPAY: new MoonpayProvider(),
+  TRANSAK: new TransakProvider(),
   ANCHOR: new AnchorProvider(),
 };
 

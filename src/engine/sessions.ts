@@ -94,7 +94,7 @@ export async function createSession(
     chosen = "SANDBOX";
     simulating = input.provider && input.provider !== "SANDBOX" ? input.provider : null;
   } else {
-    if (!input.provider) throw badRequest("provider_required", "provider is required (STRIPE, MOONPAY or ANCHOR).");
+    if (!input.provider) throw badRequest("provider_required", "provider is required (STRIPE, MOONPAY, TRANSAK or ANCHOR).");
     if (input.provider === "SANDBOX") throw badRequest("sandbox_requires_test_key", "The SANDBOX provider is only available with an rk_test_ key.");
     chosen = input.provider;
     const caps = providerFor(chosen as LiveProvider).capabilities();

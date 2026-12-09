@@ -2,6 +2,7 @@ import { config } from "../config";
 import { hmacBase64, hmacHex, parseSignatureHeader, safeEqual } from "../lib/crypto";
 import { badRequest, upstream } from "../lib/errors";
 import { fromMoonpay } from "../domain/status";
+import { canonicalAmount, fromUnits, toUnits, type NormalizedQuote } from "../domain/quote";
 import type { FetchLike } from "../stellar/horizon";
 import {
   WebhookSignatureError,
@@ -9,6 +10,8 @@ import {
   type CreateInput,
   type CreateResult,
   type ParsedWebhook,
+  type QuoteAsk,
+  type QuotingProvider,
   type RampProvider,
   type SessionContext,
   type StatusUpdate,
@@ -35,7 +38,7 @@ type MoonpayTx = {
  * Widget URLs are signed with the secret key; the session id is passed as
  * `externalTransactionId` so webhooks and lookups map straight back to it.
  */
-export class MoonpayProvider implements RampProvider {
+export class MoonpayProvider implements RampProvider, QuotingProvider {
   readonly id = "MOONPAY" as const;
 
   constructor(private readonly fetchImpl: FetchLike = fetch) {}
@@ -55,6 +58,44 @@ export class MoonpayProvider implements RampProvider {
   private currencyCode(assetCode: string): string {
     const cfg = config();
     return assetCode.toUpperCase() === "XLM" ? cfg.MOONPAY_CURRENCY_XLM : cfg.MOONPAY_CURRENCY_USDC;
+  }
+
+  quotes(ask: QuoteAsk): boolean {
+    const caps = this.capabilities();
+    // MoonPay's sell quote fixes the crypto sold; it can't price a fiat amount to receive.
+    if (ask.direction === "OFF" && ask.sellAmount === undefined) return false;
+    return caps.enabled && caps.directions.includes(ask.direction) && caps.assets.includes(ask.asset.code) && caps.fiat.includes(ask.fiatCurrency.toUpperCase());
+  }
+
+  /**
+   * An indicative price from MoonPay's public quote endpoints: buy_quote
+   * (fees included in the fiat paid) for an on-ramp, sell_quote (fees taken
+   * from the fiat received) for an off-ramp.
+   */
+  async indicativeQuote(ask: QuoteAsk): Promise<NormalizedQuote> {
+    const cfg = config();
+    if (!this.quotes(ask)) {
+      throw badRequest("provider_cannot_quote", `MoonPay doesn't quote ${ask.direction === "ON" ? "buying" : "selling"} ${ask.asset.code} with ${ask.fiatCurrency}${ask.direction === "OFF" && ask.sellAmount === undefined ? " for a fixed fiat amount" : ""}.`);
+    }
+    const code = this.currencyCode(ask.asset.code);
+    const fiat = ask.fiatCurrency.toLowerCase();
+    const q = new URLSearchParams({ apiKey: cfg.MOONPAY_PUBLISHABLE_KEY! });
+    let path: string;
+    if (ask.direction === "ON") {
+      path = `/v3/currencies/${encodeURIComponent(code)}/buy_quote`;
+      q.set("baseCurrencyCode", fiat);
+      q.set("areFeesIncluded", "true");
+      if (ask.sellAmount !== undefined) q.set("baseCurrencyAmount", ask.sellAmount);
+      else q.set("quoteCurrencyAmount", ask.buyAmount!);
+    } else {
+      path = `/v3/currencies/${encodeURIComponent(code)}/sell_quote`;
+      q.set("quoteCurrencyCode", fiat);
+      q.set("baseCurrencyAmount", ask.sellAmount!);
+    }
+    const res = await this.fetchImpl(`${cfg.MOONPAY_API_URL}${path}?${q}`);
+    const body = (await res.json().catch(() => ({}))) as MoonpayQuote & { message?: string; type?: string };
+    if (!res.ok) throw upstream(body.type ?? "moonpay_quote_failed", body.message ?? `MoonPay returned HTTP ${res.status} for a quote.`);
+    return fromMoonpayQuote(body, ask);
   }
 
   async create(input: CreateInput): Promise<CreateResult> {
@@ -124,6 +165,60 @@ export class MoonpayProvider implements RampProvider {
       update: toUpdate(tx, direction),
     };
   }
+}
+
+type MoonpayQuote = {
+  baseCurrencyAmount?: number | string;
+  quoteCurrencyAmount?: number | string;
+  quoteCurrencyPrice?: number | string;
+  feeAmount?: number | string | null;
+  extraFeeAmount?: number | string | null;
+  networkFeeAmount?: number | string | null;
+  totalAmount?: number | string;
+};
+
+const amt = (v: number | string | null | undefined) => (v === null || v === undefined ? null : canonicalAmount(typeof v === "number" ? v.toFixed(7) : v));
+const sum = (...v: (number | string | null | undefined)[]) => fromUnits(v.reduce<bigint>((s, x) => s + toUnits(amt(x) ?? "0"), 0n));
+const per = (a: string, b: string) => (toUnits(b) > 0n ? fromUnits((toUnits(a) * 10n ** 7n) / toUnits(b)) : null);
+
+/**
+ * MoonPay's quote, normalized. Buying: the fiat paid (totalAmount, fees
+ * included) for quoteCurrencyAmount of crypto. Selling: baseCurrencyAmount of
+ * crypto for quoteCurrencyAmount of fiat, fees already taken out of it.
+ */
+export function fromMoonpayQuote(body: MoonpayQuote, ask: QuoteAsk): NormalizedQuote {
+  const on = ask.direction === "ON";
+  const sell = on ? amt(body.totalAmount ?? body.baseCurrencyAmount) : amt(body.baseCurrencyAmount);
+  const buy = amt(body.quoteCurrencyAmount);
+  if (!sell || !buy) throw upstream("moonpay_bad_quote", "MoonPay's quote has amounts Rampart can't read.");
+  const fee = sum(body.feeAmount, body.extraFeeAmount, body.networkFeeAmount);
+  // Fees are in fiat both ways: paid on top when buying, taken from the proceeds when selling.
+  const feeAsset = on ? ask.sellAsset : ask.buyAsset;
+  const price = on ? per(fromUnits(toUnits(sell) - toUnits(fee)), buy) : per(sell, sum(buy, fee));
+  return {
+    provider: "MOONPAY",
+    anchor_domain: null,
+    type: "indicative",
+    direction: ask.direction,
+    sell_asset: ask.sellAsset,
+    buy_asset: ask.buyAsset,
+    sell_amount: sell,
+    buy_amount: buy,
+    price,
+    total_price: per(sell, buy),
+    fee: {
+      total: fee,
+      asset: feeAsset,
+      details: [
+        { name: "MoonPay fee", description: null, amount: sum(body.feeAmount) },
+        { name: "Partner fee", description: null, amount: sum(body.extraFeeAmount) },
+        { name: "Network fee", description: null, amount: sum(body.networkFeeAmount) },
+      ],
+    },
+    expires_at: null,
+    provider_quote_id: null,
+    raw: body,
+  };
 }
 
 function toUpdate(tx: MoonpayTx, direction: "ON" | "OFF"): StatusUpdate {

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetConfig } from "../src/config";
 import { fiatAssetId, stellarAssetId } from "../src/domain/quote";
+import { MoonpayProvider } from "../src/providers/moonpay";
 import { StripeProvider } from "../src/providers/stripe";
 import type { QuoteAsk } from "../src/providers/types";
 import { usdc } from "../src/stellar/network";
@@ -111,5 +112,36 @@ describe("Stripe quotes", () => {
     expect(p.quotes(buyUsdc())).toBe(true);
     expect(p.quotes(buyUsdc({ direction: "OFF" }))).toBe(false);
     expect(p.quotes(buyUsdc({ fiatCurrency: "GBP" }))).toBe(false);
+  });
+});
+
+describe("MoonPay quotes", () => {
+  it("buys with fees included in the fiat paid", async () => {
+    const { calls, fetchImpl } = stub(() => ({
+      body: { baseCurrencyAmount: 95.51, quoteCurrencyAmount: 95.44, quoteCurrencyPrice: 1.0007, feeAmount: 3.99, extraFeeAmount: 0.5, networkFeeAmount: 0, totalAmount: 100 },
+    }));
+    const q = await new MoonpayProvider(fetchImpl).indicativeQuote(buyUsdc());
+    const url = new URL(calls[0].url);
+    expect(url.pathname).toBe("/v3/currencies/usdc_xlm/buy_quote");
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ apiKey: "pk_test_quotes", baseCurrencyCode: "usd", baseCurrencyAmount: "100", areFeesIncluded: "true" });
+    expect(q).toMatchObject({ provider: "MOONPAY", direction: "ON", sell_amount: "100", buy_amount: "95.44", fee: { total: "4.49", asset: USD }, total_price: "1.0477787" });
+  });
+
+  it("sells with fees taken from the fiat received", async () => {
+    const { calls, fetchImpl } = stub(() => ({ body: { baseCurrencyAmount: 100, quoteCurrencyAmount: 96.2, feeAmount: 3.8, extraFeeAmount: 0 } }));
+    const q = await new MoonpayProvider(fetchImpl).indicativeQuote({ direction: "OFF", asset: usdc(), fiatCurrency: "USD", sellAsset: USDC, buyAsset: USD, sellAmount: "100" });
+    const url = new URL(calls[0].url);
+    expect(url.pathname).toBe("/v3/currencies/usdc_xlm/sell_quote");
+    expect(url.searchParams.get("quoteCurrencyCode")).toBe("usd");
+    expect(q).toMatchObject({ direction: "OFF", sell_asset: USDC, buy_asset: USD, sell_amount: "100", buy_amount: "96.2", fee: { total: "3.8", asset: USD }, price: "1" });
+  });
+
+  it("can't price a fixed fiat amount to receive", () => {
+    expect(new MoonpayProvider().quotes({ direction: "OFF", asset: usdc(), fiatCurrency: "USD", sellAsset: USDC, buyAsset: USD, buyAmount: "50" })).toBe(false);
+  });
+
+  it("passes MoonPay's error through", async () => {
+    const { fetchImpl } = stub(() => ({ status: 400, body: { type: "BadRequestError", message: "Invalid amount" } }));
+    await expect(new MoonpayProvider(fetchImpl).indicativeQuote(buyUsdc())).rejects.toMatchObject({ code: "BadRequestError", message: "Invalid amount" });
   });
 });

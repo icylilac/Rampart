@@ -1,6 +1,7 @@
 import { Keypair } from "@stellar/stellar-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resetConfig } from "../src/config";
+import { fiatAssetId, stellarAssetId } from "../src/domain/quote";
 import { fromTransak } from "../src/domain/status";
 import { TransakProvider, TransakTokens, transakUpdate } from "../src/providers/transak";
 import type { SessionContext } from "../src/providers/types";
@@ -179,5 +180,51 @@ describe("polling a Transak order", () => {
     const api = transakApi({});
     expect(await new TransakProvider(api.fetchImpl).poll(session(null))).toBeNull();
     expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe("Transak quotes", () => {
+  const USDC = stellarAssetId(usdc());
+  const USD = fiatAssetId("USD");
+  const answer = { response: { quoteId: "tq_1", conversionPrice: 0.9612, fiatAmount: 100, cryptoAmount: 96.12, totalFee: 3.88, feeBreakdown: [{ name: "Transak fee", value: 3.49 }, { name: "Network/Exchange fee", value: 0.39 }] } };
+
+  it("asks the public pricing API for a card buy on Stellar", async () => {
+    const api = transakApi({ "GET /api/v1/pricing/public/quotes": () => ({ body: answer }) });
+    const q = await new TransakProvider(api.fetchImpl).indicativeQuote({ direction: "ON", asset: usdc(), fiatCurrency: "USD", sellAsset: USD, buyAsset: USDC, sellAmount: "100" });
+    const url = new URL(api.calls[0].url);
+    expect(url.origin).toBe("https://api-stg.transak.com");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      partnerApiKey: "tk_test_key",
+      fiatCurrency: "USD",
+      cryptoCurrency: "USDC",
+      isBuyOrSell: "BUY",
+      network: "stellar",
+      paymentMethod: "credit_debit_card",
+      fiatAmount: "100",
+    });
+    expect(q).toMatchObject({
+      provider: "TRANSAK",
+      sell_amount: "100",
+      buy_amount: "96.12",
+      fee: { total: "3.88", asset: USD, details: [{ name: "Transak fee", amount: "3.49" }, { name: "Network/Exchange fee", amount: "0.39" }] },
+      price: "1",
+    });
+  });
+
+  it("prices a sell for a crypto amount, with fees out of the fiat paid", async () => {
+    const api = transakApi({ "GET /api/v1/pricing/public/quotes": () => ({ body: { response: { fiatAmount: 47.5, cryptoAmount: 50, totalFee: 2.5 } } }) });
+    const q = await new TransakProvider(api.fetchImpl).indicativeQuote({ direction: "OFF", asset: usdc(), fiatCurrency: "USD", sellAsset: USDC, buyAsset: USD, sellAmount: "50" });
+    const url = new URL(api.calls[0].url);
+    expect(url.searchParams.get("isBuyOrSell")).toBe("SELL");
+    expect(url.searchParams.get("cryptoAmount")).toBe("50");
+    expect(url.searchParams.has("paymentMethod")).toBe(false);
+    expect(q).toMatchObject({ direction: "OFF", sell_amount: "50", buy_amount: "47.5", fee: { total: "2.5", asset: USD }, price: "1" });
+  });
+
+  it("passes Transak's error through", async () => {
+    const api = transakApi({ "GET /api/v1/pricing/public/quotes": () => ({ status: 400, body: { error: { message: "Minimum amount is 30 USD" } } }) });
+    await expect(
+      new TransakProvider(api.fetchImpl).indicativeQuote({ direction: "ON", asset: usdc(), fiatCurrency: "USD", sellAsset: USD, buyAsset: USDC, sellAmount: "5" }),
+    ).rejects.toMatchObject({ code: "transak_quote_failed", message: "Minimum amount is 30 USD" });
   });
 });

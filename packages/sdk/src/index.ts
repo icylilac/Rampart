@@ -76,11 +76,14 @@ export class Rampart {
     return request(this.opts, "POST", "v1/preflight", { body: params, retry: params.sponsor === undefined });
   }
 
-  /** Quotes from SEP-38 anchors (live keys) or the sandbox (test keys). */
+  /** Quotes from SEP-38 anchors and the card providers (live keys), or the sandbox (test keys). */
   readonly quotes = {
     /**
-     * Quotes for a trade, or for a session's trade with `session_id`. Anchors
-     * that couldn't quote are listed under `errors`.
+     * Quotes for a trade, or for a session's trade with `session_id`, best
+     * first: every allowed anchor and every configured card provider is
+     * asked at once (or just `provider`). `best_quote_id` and `ranking` say
+     * which wins and by how much. Providers that couldn't quote are listed
+     * under `errors`.
      */
     list: (params: ListQuotesParams): Promise<QuoteList> =>
       request(this.opts, "GET", "v1/quotes", { query: params as Record<string, string | number | undefined>, retry: true }),

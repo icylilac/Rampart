@@ -1,7 +1,10 @@
 /** Mirrors the Rampart API objects (snake_case, amounts as decimal strings). */
 
 export type Direction = "ON" | "OFF";
-export type Provider = "STRIPE" | "MOONPAY" | "ANCHOR" | "SANDBOX";
+export type Provider = "STRIPE" | "MOONPAY" | "TRANSAK" | "ANCHOR" | "SANDBOX";
+
+/** Providers that quote: anchors over SEP-38, the sandbox, and the card providers' published prices. */
+export type QuoteProvider = "ANCHOR" | "SANDBOX" | "STRIPE" | "MOONPAY" | "TRANSAK";
 export type SessionStatus =
   | "CREATED"
   | "AWAITING_USER"
@@ -242,7 +245,7 @@ export type Quote = {
   object: "quote";
   /** Rampart's id for this quote (rq_...). */
   id: string;
-  provider: "ANCHOR" | "SANDBOX";
+  provider: QuoteProvider;
   anchor_domain: string | null;
   type: QuoteType;
   direction: Direction;
@@ -289,11 +292,28 @@ export type ListQuotesParams =
       type?: QuoteType;
     };
 
+/** Where a quote stands among the others for the same trade. */
+export type QuoteRanking = {
+  quote_id: string;
+  provider: QuoteProvider;
+  anchor_domain: string | null;
+  /** 1 is the best. */
+  rank: number;
+  /** How much less it buys (amount sold fixed) or more it costs (amount bought fixed) than the best, at the amount asked. */
+  shortfall: string;
+  /** The asset the shortfall is in. */
+  shortfall_asset: string;
+};
+
 export type QuoteList = {
   object: "list";
+  /** Best first. */
   data: Quote[];
-  /** Anchors that couldn't quote, and why. */
-  errors: { provider: "ANCHOR" | "SANDBOX"; anchor_domain: string | null; code: string; message: string }[];
+  /** Providers that couldn't quote, and why. */
+  errors: { provider: QuoteProvider; anchor_domain: string | null; code: string; message: string }[];
+  /** The best quote's id, or null when there is none. */
+  best_quote_id: string | null;
+  ranking: QuoteRanking[];
 };
 
 /**
@@ -304,7 +324,7 @@ export type QuoteList = {
  */
 export type QuotePair = {
   object: "quote_pair";
-  provider: "ANCHOR" | "SANDBOX";
+  provider: QuoteProvider;
   anchor_domain: string | null;
   direction: Direction;
   /** "USDC" or "XLM", as sessions take it. */

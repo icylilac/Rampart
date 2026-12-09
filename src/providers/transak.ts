@@ -1,8 +1,10 @@
 import { config, transakUrls } from "../config";
 import { fromTransak } from "../domain/status";
+import { createHmac } from "node:crypto";
+import { safeEqual } from "../lib/crypto";
 import { badRequest, upstream } from "../lib/errors";
 import type { FetchLike } from "../stellar/horizon";
-import type { Capabilities, CreateInput, CreateResult, RampProvider, SessionContext, StatusUpdate } from "./types";
+import { WebhookSignatureError, type Capabilities, type CreateInput, type CreateResult, type ParsedWebhook, type RampProvider, type SessionContext, type StatusUpdate } from "./types";
 
 /** A Transak order, as its webhooks and order API give it. */
 export type TransakOrder = {
@@ -129,6 +131,38 @@ export class TransakProvider implements RampProvider {
     return order ? transakUpdate(order) : null;
   }
 
+  /**
+   * Transak webhooks are `{"data": "<JWT>"}`, signed HS256 with the partner
+   * access token. A token Rampart holds is tried first; if it doesn't verify
+   * (Transak may have rotated it), a fresh one is fetched and tried once.
+   */
+  async parseWebhook(rawBody: string): Promise<ParsedWebhook | null> {
+    let jwt: unknown;
+    try {
+      jwt = (JSON.parse(rawBody) as { data?: unknown }).data;
+    } catch {
+      throw new WebhookSignatureError("Transak webhook body is not JSON");
+    }
+    if (typeof jwt !== "string") throw new WebhookSignatureError("Transak webhook has no signed data");
+    let payload: TransakWebhook | null = null;
+    const held = this.tokens.peek();
+    if (held) payload = verifyHs256<TransakWebhook>(jwt, held);
+    if (!payload) payload = verifyHs256<TransakWebhook>(jwt, await this.tokens.get({ fresh: true }).catch(() => ""));
+    if (!payload) throw new WebhookSignatureError("Transak signature mismatch");
+
+    const order = payload.webhookData;
+    const type = payload.eventID ?? "unknown";
+    if (!order?.id) return { eventId: `${type}:unknown:${payload.createdAt ?? ""}`, type };
+    return {
+      // One event per order change: Transak sends no event id of its own.
+      eventId: `${type}:${order.id}:${order.updatedAt ?? order.status}`,
+      type,
+      sessionId: order.partnerOrderId ?? undefined,
+      providerRef: order.id,
+      update: transakUpdate(order),
+    };
+  }
+
   async order(orderId: string): Promise<TransakOrder | null> {
     const read = async (token: string) =>
       this.fetchImpl(`${transakUrls().api}/partners/api/v2/order/${encodeURIComponent(orderId)}`, { headers: { accept: "application/json", "access-token": token } });
@@ -139,6 +173,32 @@ export class TransakProvider implements RampProvider {
     if (!res.ok) throw upstream("transak_error", `Transak returned HTTP ${res.status} for order ${orderId}.`);
     const body = (await res.json()) as { data?: TransakOrder };
     return body.data ?? null;
+  }
+}
+
+type TransakWebhook = { webhookData?: TransakOrder; eventID?: string; createdAt?: string };
+
+const b64url = (b: Buffer) => b.toString("base64").replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+
+/** The payload of an HS256 JWT signed with `key`, or null when the signature, algorithm or form is wrong. */
+export function verifyHs256<T>(jwt: string, key: string): T | null {
+  if (!key) return null;
+  const parts = jwt.split(".");
+  if (parts.length !== 3) return null;
+  const [head, body, sig] = parts;
+  let header: { alg?: string };
+  try {
+    header = JSON.parse(Buffer.from(head, "base64url").toString("utf8")) as { alg?: string };
+  } catch {
+    return null;
+  }
+  if (header.alg !== "HS256") return null;
+  const expected = b64url(createHmac("sha256", key).update(`${head}.${body}`).digest());
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as T;
+  } catch {
+    return null;
   }
 }
 

@@ -491,16 +491,17 @@ export function buildServer(): FastifyInstance {
     dashboardRoutes(app);
 
     // ---------------------------------------------------------------- provider webhooks
-    const webhookRoute = (id: "STRIPE" | "MOONPAY") => async (request: FastifyRequest, reply: FastifyReply) => {
+    const webhookRoute = (id: "STRIPE" | "MOONPAY" | "TRANSAK") => async (request: FastifyRequest, reply: FastifyReply) => {
       const p = providerFor(id);
       if (!p.parseWebhook || request.rawBody === undefined) throw badRequest("invalid_webhook", "Expected a JSON webhook body.");
-      const parsed = p.parseWebhook(request.rawBody, request.headers);
+      const parsed = await p.parseWebhook(request.rawBody, request.headers);
       if (!parsed) return reply.status(200).send({ received: true });
       const result = await ingestEvent(id, parsed, request.body);
       return reply.status(200).send({ received: true, outcome: result.outcome });
     };
     app.post("/webhooks/stripe", webhookRoute("STRIPE"));
     app.post("/webhooks/moonpay", webhookRoute("MOONPAY"));
+    app.post("/webhooks/transak", webhookRoute("TRANSAK"));
 
     // ---------------------------------------------------------------- sandbox checkout page
     app.get("/sandbox/checkout/:id", async (request, reply) => {

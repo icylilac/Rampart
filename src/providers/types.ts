@@ -99,8 +99,8 @@ export interface RampProvider {
   create(input: CreateInput): Promise<CreateResult>;
   /** Current state from the provider (source of truth for the reconciler). */
   poll(session: SessionContext): Promise<StatusUpdate | null>;
-  /** Verify and parse an inbound webhook. Throws on a bad signature. */
-  parseWebhook?(rawBody: string, headers: Record<string, string | string[] | undefined>): ParsedWebhook | null;
+  /** Verify and parse an inbound webhook. Throws on a bad signature. Async for providers whose key must be fetched (Transak). */
+  parseWebhook?(rawBody: string, headers: Record<string, string | string[] | undefined>): ParsedWebhook | null | Promise<ParsedWebhook | null>;
   /**
    * Exchange a wallet-signed SEP-10 challenge for provider access (anchors).
    * With `quote`, the session's bound quote goes into the flow if the

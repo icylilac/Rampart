@@ -24,7 +24,7 @@ import {
 
 export * from "./types.js";
 export { RampartError, RampartSignatureError, RampartSponsorshipError } from "./errors.js";
-export { canonicalAmount, fiatAssetId, pickQuote, quoteProblems, selectBestQuote, stellarAssetId, type QuoteExpectation } from "./quotes.js";
+export { bestQuote, canonicalAmount, fiatAssetId, pickQuote, quotesFrom, quoteProblems, selectBestQuote, stellarAssetId, type QuoteExpectation } from "./quotes.js";
 export type { FetchLike } from "./http.js";
 
 export type RampartOptions = {

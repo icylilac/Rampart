@@ -394,6 +394,17 @@ export class AnchorProvider implements RampProvider {
       throw badRequest("anchor_auth_rejected", auth.error ?? "The anchor rejected the signed challenge.");
     }
 
+    if (meta.anchorFlow === "sep31") {
+      const quote = opts.quote ? await this.sep31FirmQuote(meta.anchor, session, auth.token, opts.quote) : undefined;
+      const update = await this.sep31Start(
+        meta.anchor,
+        session,
+        auth.token,
+        quote?.quoteId && quote.firm ? { quoteId: quote.quoteId, amount: quote.firm.sell_amount } : undefined,
+      );
+      return { ...update, secrets: { sep10Token: auth.token }, quote };
+    }
+
     if (meta.anchorFlow === "sep6") {
       // SEP-6 has its own quote endpoints (deposit-exchange, withdraw-exchange); the bound quote isn't sent yet.
       const quote: QuoteOutcome | undefined = opts.quote
@@ -604,6 +615,45 @@ export class AnchorProvider implements RampProvider {
       amount,
     };
     return this.sep31Continue(anchor, session, meta, token);
+  }
+
+  /**
+   * The firm quote a SEP-31 payout opens with (SEP-38, context sep31), when
+   * the anchor quotes the pair: the bound one read back if it's already firm,
+   * otherwise a new one, checked by the intent and confirmed against the
+   * anchor's copy. Never throws: without one the payout opens at the
+   * anchor's own rate, and the outcome says why.
+   */
+  private async sep31FirmQuote(anchor: AnchorInfo, session: SessionContext, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    if (!anchor.quoteServer) return none(`${anchor.domain} publishes no SEP-38 quote server.`);
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      const entry = receiveInfo(await this.sep31Clients(anchor).sep31.info(token), anchor.domain, session.assetCode);
+      if (entry.quotes_supported === false) return none(`${anchor.domain}'s SEP-31 /info says ${session.assetCode} payouts don't take quotes.`);
+      if (!quotesPair(await client.info(), intent.sellAsset, intent.buyAsset)) return none(`${anchor.domain}'s quote server doesn't list ${intent.sellAsset} → ${intent.buyAsset}.`);
+    } catch (e) {
+      return none(e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.`);
+    }
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, anchor.domain);
+    let firm: NormalizedQuote;
+    try {
+      const q = await client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep31" },
+        token,
+      );
+      firm = fromSep38Quote(q, anchor.domain);
+    } catch (e) {
+      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
+    const unconfirmed = await this.confirmFirmQuote(client, firm, token, anchor.domain);
+    if (unconfirmed) return none(unconfirmed);
+    return { quoteId: firm.provider_quote_id, note: null, firm };
   }
 
   /** Asks for missing parties, or opens the payout once both are accepted. */

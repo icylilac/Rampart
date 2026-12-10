@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountRefusal, partyTypes, receiveInfo, type Sep31Info } from "../src/providers/sep31";
+import { amountRefusal, parseSep12Customer, partyTypes, receiveInfo, receiverMemo, type Sep31Info } from "../src/providers/sep31";
 
 const info: Sep31Info = {
   receive: {
@@ -31,5 +31,36 @@ describe("SEP-31 /info", () => {
     expect(amountRefusal(usdc, 50, "a")).toBeNull();
     expect(amountRefusal(usdc, 0.5, "a")).toBe("a takes at least 1 per payout.");
     expect(amountRefusal(usdc, 20000, "a")).toBe("a takes at most 10000 per payout.");
+  });
+});
+
+describe("SEP-12 answers", () => {
+  it("lists the fields still needed, required first, with choices", () => {
+    const c = parseSep12Customer({
+      status: "NEEDS_INFO",
+      fields: {
+        email_address: { type: "string", description: "Email", optional: true },
+        first_name: { type: "string", description: "First name" },
+        id_type: { type: "string", choices: ["passport", "drivers_license"] },
+      },
+    });
+    expect(c).toEqual({
+      id: null,
+      status: "NEEDS_INFO",
+      message: null,
+      fields: [
+        { name: "first_name", description: "First name", optional: false, choices: null },
+        { name: "id_type", description: null, optional: false, choices: ["passport", "drivers_license"] },
+        { name: "email_address", description: "Email", optional: true, choices: null },
+      ],
+    });
+  });
+
+  it("gives each session's receiver its own id memo", () => {
+    const a = receiverMemo("11111111-1111-4111-8111-111111111111");
+    expect(a).toMatch(/^\d+$/);
+    expect(BigInt(a) < 2n ** 63n).toBe(true);
+    expect(receiverMemo("11111111-1111-4111-8111-111111111111")).toBe(a);
+    expect(receiverMemo("22222222-2222-4222-8222-222222222222")).not.toBe(a);
   });
 });

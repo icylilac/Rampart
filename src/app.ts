@@ -15,6 +15,7 @@ import {
   sessionEvents,
   submitAnchorAuth,
   submitCustomerInfo,
+  submitParties,
   submitTransaction,
 } from "./engine/sessions";
 import { requireApiKey, requireClientSecret } from "./http/auth";
@@ -178,6 +179,12 @@ const customerInfoBody = z
       .refine((f) => Object.keys(f).length > 0 && Object.keys(f).length <= 50, "Give between 1 and 50 fields."),
   })
   .strict();
+/** SEP-31: the sender's and/or receiver's SEP-9 fields, passed to the anchor's SEP-12 server, never stored. */
+const sep9Fields = customerInfoBody.shape.fields;
+const partiesBody = z
+  .object({ sender: sep9Fields.optional(), receiver: sep9Fields.optional() })
+  .strict()
+  .refine((b) => b.sender !== undefined || b.receiver !== undefined, "Give sender, receiver or both.");
 const idParams = z.object({ id: z.string().uuid() });
 
 // ------------------------------------------------------------------ server
@@ -413,6 +420,13 @@ export function buildServer(): FastifyInstance {
       return serializeSession(await submitCustomerInfo(await getSession(caller, id), fields));
     });
 
+    app.post("/v1/sessions/:id/anchor/parties", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const parties = partiesBody.parse(request.body);
+      return serializeSession(await submitParties(await getSession(caller, id), parties));
+    });
+
     app.post("/v1/sessions/:id/transactions", async (request) => {
       const caller = await requireApiKey(request);
       const { id } = idParams.parse(request.params);
@@ -510,6 +524,15 @@ export function buildServer(): FastifyInstance {
         const { id } = idParams.parse(request.params);
         const { fields } = customerInfoBody.parse(request.body);
         return serializeSession(await submitCustomerInfo(await requireClientSecret(request, id), fields));
+      }),
+    );
+
+    app.post(
+      "/v1/client/sessions/:id/anchor/parties",
+      clientRoute(async (request) => {
+        const { id } = idParams.parse(request.params);
+        const parties = partiesBody.parse(request.body);
+        return serializeSession(await submitParties(await requireClientSecret(request, id), parties));
       }),
     );
 

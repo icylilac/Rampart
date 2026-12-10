@@ -56,7 +56,22 @@ export type NextAction =
     }
   /** SEP-6: the anchor needs these SEP-9 fields (`sessions.provideCustomerInfo`), or is reviewing them. */
   | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
+  /** SEP-31: the receiving anchor needs the sender and/or receiver (`sessions.provideParties`), or is reviewing them. */
+  | { type: "provide_parties"; parties: PartyRequest[]; message: string | null }
   | { type: "none" };
+
+/** A SEP-31 party the receiving anchor still needs, with the SEP-9 fields it asks for. */
+export type PartyRequest = {
+  role: "sender" | "receiver";
+  customer_type: string;
+  fields: { name: string; description: string | null; optional: boolean; choices: string[] | null }[];
+  /** Null when fields are needed; PROCESSING (or another SEP-12 status) while the anchor reviews them. */
+  status: string | null;
+  customer_id: string | null;
+};
+
+/** SEP-31 payouts: where the payout goes, and the anchor's ids for the parties (pass them as sender_id and receiver_id next time). */
+export type Payout = { destination_asset: string; sender_id: string | null; receiver_id: string | null; quote_id: string | null };
 
 export type OnchainCheck = {
   verified: boolean;
@@ -98,8 +113,10 @@ export type RampSession = {
   crypto_amount: string | null;
   external_reference: string | null;
   anchor_domain: string | null;
-  /** ANCHOR sessions: "sep24" (interactive) or "sep6" (non-interactive). Null for other providers. */
-  anchor_flow: "sep24" | "sep6" | null;
+  /** ANCHOR sessions: "sep24" (interactive), "sep6" (non-interactive) or "sep31" (a cross-border payout). Null for other providers. */
+  anchor_flow: "sep24" | "sep6" | "sep31" | null;
+  /** SEP-31 payouts only. */
+  payout: Payout | null;
   next_action: NextAction;
   stellar_tx_hash: string | null;
   onchain_verified: boolean | null;
@@ -131,8 +148,15 @@ export type CreateSessionParams = {
   /** Your own id for this ramp. Sending the same one again returns the same session. */
   external_reference?: string;
   anchor_domain?: string;
-  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive: deposit instructions, no popup). */
-  anchor_flow?: "sep24" | "sep6";
+  /**
+   * ANCHOR only: "sep24" (interactive, default), "sep6" (non-interactive:
+   * deposit instructions, no popup) or "sep31" (a cross-border payout: the
+   * wallet pays the anchor, the anchor pays the receiver in `fiat_currency`).
+   */
+  anchor_flow?: "sep24" | "sep6" | "sep31";
+  /** SEP-31: customer ids the anchor gave on an earlier payout (`session.payout`), to skip KYC. */
+  sender_id?: string;
+  receiver_id?: string;
   redirect_url?: string;
   customer_ip?: string;
   lang?: string;

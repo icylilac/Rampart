@@ -343,3 +343,21 @@ describe("GET /v1/payouts/corridors", () => {
     expect(res.statusCode).toBe(401);
   });
 });
+
+describe("test mode", () => {
+  it("runs a SEP-31 payout on the sandbox, with the same checks", async () => {
+    const test = newApiKey("TEST");
+    await db().project.create({ data: { name: "SEP-31 sandbox", webhookSecretEnc: encrypt("whsec_sep31_test"), apiKeys: { create: [{ mode: "TEST", keyHash: test.hash, prefix: test.prefix }] } } });
+    const create = (over: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/sessions",
+        headers: { authorization: `Bearer ${test.key}` },
+        payload: { direction: "OFF", provider: "ANCHOR", anchor_flow: "sep31", wallet_address: Keypair.random().publicKey(), crypto_amount: 10, fiat_currency: "BRL", ...over },
+      });
+    const ok = await create({});
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json().provider).toBe("SANDBOX");
+    expect((await create({ direction: "ON" })).json().error.code).toBe("sep31_requires_off");
+  });
+});

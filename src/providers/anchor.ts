@@ -12,9 +12,9 @@ import {
 import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
 import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
-import { fromSep24 } from "../domain/status";
+import { fromSep24, fromSep31 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
-import { amountRefusal, partyTypes, receiveInfo, receiverMemo, Sep12Client, Sep31Client, type CustomerRef } from "./sep31";
+import { amountRefusal, memoTypeOf, partyTypes, receiveInfo, receiverMemo, Sep12Client, Sep31Client, type CustomerRef } from "./sep31";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -656,6 +656,95 @@ export class AnchorProvider implements RampProvider {
     return { quoteId: firm.provider_quote_id, note: null, firm };
   }
 
+  /**
+   * The sender's and the receiver's SEP-9 fields, for the parties the
+   * session's provide_parties action lists: each goes to the anchor's SEP-12
+   * server (the receiver under its own memo), then the payout carries on.
+   * Rampart passes the fields through and keeps only the customer ids.
+   */
+  async provideParties(session: SessionContext, given: Partial<Record<"sender" | "receiver", Record<string, string>>>): Promise<StatusUpdate> {
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
+    const token = session.secrets.sep10Token;
+    const action = session.nextAction as NextAction | null;
+    if (meta.anchorFlow !== "sep31" || !meta.anchor || !token || action?.type !== "provide_parties") {
+      throw badRequest("no_pending_parties", "This session is not waiting for the sender or receiver.");
+    }
+    const wanted = new Map(action.parties.map((p) => [p.role, p]));
+    const roles = (["sender", "receiver"] as const).filter((r) => given[r]);
+    if (!roles.length) throw badRequest("no_parties_given", "Give the sender's or the receiver's fields.");
+    for (const role of roles) {
+      if (!wanted.has(role)) throw badRequest("party_not_needed", `${meta.anchor.domain} isn't asking for the ${role}.`);
+    }
+    const sep31 = { ...sep31MetaOf(session) };
+    const { sep12 } = this.sep31Clients(meta.anchor);
+    for (const role of roles) {
+      const party = wanted.get(role)!;
+      const ref: CustomerRef =
+        role === "sender" ? { type: party.customer_type, id: sep31.senderId } : { type: party.customer_type, id: sep31.receiverId, memo: sep31.receiverMemo };
+      const id = await sep12.putCustomer(ref, given[role]!, token);
+      if (role === "sender") sep31.senderId = id;
+      else sep31.receiverId = id;
+    }
+    return this.sep31Continue(meta.anchor, session, sep31, token);
+  }
+
+  /** The payout as the anchor sees it now (GET /transactions/:id), or the parties again while they're missing. */
+  private async sep31Poll(anchor: AnchorInfo, session: SessionContext, token: string): Promise<StatusUpdate | null> {
+    const meta = sep31MetaOf(session);
+    if (!session.providerRef) {
+      // Waiting on the parties: ask again, which opens the payout once the anchor accepts them.
+      if (session.providerStatus === "customer_info_needed" || session.providerStatus === "customer_info_pending") {
+        return this.sep31Continue(anchor, session, meta, token);
+      }
+      return null;
+    }
+    const { status: http, transaction: tx } = await this.sep31Clients(anchor).sep31.getTransaction(session.providerRef, token);
+    if (http === 401 || http === 403) {
+      return {
+        status: session.status,
+        providerStatus: session.providerStatus ?? "unknown",
+        failureReason: "The anchor session token expired; the user must sign in to the anchor again to refresh status.",
+      };
+    }
+    if (!tx) throw upstream("anchor_status_failed", `Anchor status request failed (HTTP ${http}).`);
+    const status = fromSep31(tx.status) ?? session.status;
+
+    if (tx.status === "pending_sender" && !session.stellarTxHash) {
+      const withdraw = ((session.metadata ?? {}) as { withdraw?: { destination: string; memo: string | null; memoType: string | null } }).withdraw;
+      const account = tx.stellar_account_id ?? withdraw?.destination;
+      if (!account) return { status, providerStatus: tx.status, providerRef: tx.id };
+      const update = await this.toUpdate(session, {
+        id: tx.id,
+        kind: "withdrawal",
+        status: "pending_user_transfer_start",
+        amount_in: tx.amount_in ?? meta.amount ?? session.cryptoAmount?.toString(),
+        withdraw_anchor_account: account,
+        withdraw_memo: tx.stellar_memo ?? withdraw?.memo ?? undefined,
+        withdraw_memo_type: memoTypeOf(tx.stellar_memo_type) ?? (withdraw?.memoType as "text" | "id" | "hash" | null) ?? undefined,
+      });
+      return { ...update, providerStatus: tx.status };
+    }
+
+    if (tx.status === "pending_customer_info_update") {
+      const parties = await this.sep31Parties(anchor, meta, token);
+      if (!parties.ready) return { ...parties.update, providerStatus: tx.status, providerRef: tx.id };
+    }
+
+    return {
+      status,
+      providerStatus: tx.status,
+      providerRef: tx.id,
+      stellarTxHash: tx.stellar_transaction_id ?? undefined,
+      failureReason:
+        status === "FAILED"
+          ? (tx.status_message ?? `Anchor reported ${tx.status}.`)
+          : status === "AWAITING_USER"
+            ? (tx.required_info_message ?? `${anchor.domain} needs more information about the payout.`)
+            : undefined,
+      nextAction: status === "AWAITING_USER" || status === "PROCESSING" || TERMINAL_SEP31.has(tx.status) ? { type: "none" } : undefined,
+    };
+  }
+
   /** Asks for missing parties, or opens the payout once both are accepted. */
   private async sep31Continue(anchor: AnchorInfo, session: SessionContext, meta: Sep31Meta, token: string): Promise<StatusUpdate> {
     const parties = await this.sep31Parties(anchor, meta, token);
@@ -716,6 +805,7 @@ export class AnchorProvider implements RampProvider {
     const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
     const token = session.secrets.sep10Token;
     if (!meta.anchor || !token) return null;
+    if (meta.anchorFlow === "sep31") return this.sep31Poll(meta.anchor, session, token);
     const sep6 = meta.anchorFlow === "sep6";
     // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
     if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
@@ -838,6 +928,8 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+const TERMINAL_SEP31 = new Set(["completed", "refunded", "expired", "error"]);
 
 /** SEP-31 calls XLM "native". */
 const sep31CodeOf = (code: string) => (code === "XLM" ? "native" : code);

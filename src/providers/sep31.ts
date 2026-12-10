@@ -74,6 +74,79 @@ export class Sep31Client {
     if (!res?.ok) throw upstream("anchor_sep31_unavailable", `Could not read the anchor's SEP-31 /info (${this.server}).`);
     return (await readJson(res)) as Sep31Info;
   }
+
+  /**
+   * POST /transactions: opens the payout. The anchor answers with its id and,
+   * in most versions, the Stellar account and memo to pay; newer anchors give
+   * those only on GET /transactions/:id once it is pending_sender.
+   */
+  async createTransaction(req: Sep31Request, token: string): Promise<Sep31Created> {
+    const res = await this.fetchImpl(`${this.server}/transactions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(req),
+    }).catch(() => null);
+    if (!res) throw upstream("anchor_sep31_unavailable", `Could not reach the anchor's SEP-31 server (${this.server}).`);
+    const body = await readJson(res);
+    if (res.status === 400 && body.error === "customer_info_needed") {
+      return { kind: "customer_info_needed", customerType: typeof body.type === "string" ? body.type : null };
+    }
+    if (!res.ok) throw upstream("anchor_sep31_failed", errorText(body) ?? `SEP-31 POST /transactions returned HTTP ${res.status}.`, body);
+    if (typeof body.id !== "string") throw upstream("anchor_sep31_incomplete", "The anchor opened the payout without a transaction id.");
+    return {
+      kind: "created",
+      id: body.id,
+      account: typeof body.stellar_account_id === "string" ? body.stellar_account_id : null,
+      memo: typeof body.stellar_memo === "string" ? body.stellar_memo : null,
+      memoType: memoTypeOf(body.stellar_memo_type),
+    };
+  }
+
+  /** GET /transactions/:id: the payout as the anchor sees it now. */
+  async getTransaction(id: string, token: string): Promise<{ status: number; transaction: Sep31Transaction | null }> {
+    const res = await this.fetchImpl(`${this.server}/transactions/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    if (!res) throw upstream("anchor_sep31_unavailable", `Could not reach the anchor's SEP-31 server (${this.server}).`);
+    if (!res.ok) return { status: res.status, transaction: null };
+    const body = await readJson(res);
+    return { status: res.status, transaction: (body.transaction ?? null) as Sep31Transaction | null };
+  }
+}
+
+/** The body of SEP-31's POST /transactions. */
+export type Sep31Request = {
+  amount: string;
+  asset_code: string;
+  asset_issuer?: string;
+  /** The receiver's fiat, e.g. iso4217:BRL. */
+  destination_asset?: string;
+  quote_id?: string;
+  sender_id?: string;
+  receiver_id?: string;
+  funding_method?: string;
+  lang?: string;
+};
+
+export type Sep31Created =
+  | { kind: "created"; id: string; account: string | null; memo: string | null; memoType: "text" | "id" | "hash" | null }
+  | { kind: "customer_info_needed"; customerType: string | null };
+
+export type Sep31Transaction = {
+  id: string;
+  status: string;
+  status_message?: string;
+  amount_in?: string;
+  amount_out?: string;
+  amount_out_asset?: string;
+  stellar_account_id?: string;
+  stellar_memo?: string;
+  stellar_memo_type?: string;
+  stellar_transaction_id?: string | null;
+  required_info_message?: string;
+  quote_id?: string;
+};
+
+export function memoTypeOf(v: unknown): "text" | "id" | "hash" | null {
+  return v === "text" || v === "id" || v === "hash" ? v : null;
 }
 
 /** What SEP-12 GET /customer answers about a customer, existing or not. */

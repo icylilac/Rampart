@@ -22,6 +22,7 @@ function session(overrides: Partial<RampSession>): RampSession {
     external_reference: null,
     anchor_domain: null,
     anchor_flow: null,
+    payout: null,
     next_action: { type: "none" },
     stellar_tx_hash: null,
     onchain_verified: null,
@@ -51,6 +52,24 @@ describe("Rampart (server)", () => {
     expect(calls[0].url).toBe("https://ramp.example.com/v1/sessions/11111111-1111-4111-8111-111111111111/anchor/customer");
     expect(calls[0].init?.method).toBe("POST");
     expect(JSON.parse(String(calls[0].init?.body))).toEqual({ fields: { first_name: "Ada" } });
+  });
+
+  it("sends SEP-31 parties to the session's anchor/parties route", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const ramp = new Rampart("rk_live_key", {
+      baseUrl: "https://ramp.example.com",
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return new Response(
+          JSON.stringify(session({ provider: "ANCHOR", anchor_flow: "sep31", payout: { destination_asset: "iso4217:BRL", sender_id: "c-1", receiver_id: "c-2", quote_id: null } })),
+          { status: 200 },
+        );
+      },
+    });
+    const s = await ramp.sessions.provideParties("11111111-1111-4111-8111-111111111111", { sender: { first_name: "Ada" }, receiver: { first_name: "Grace" } });
+    expect(s.payout?.receiver_id).toBe("c-2");
+    expect(calls[0].url).toBe("https://ramp.example.com/v1/sessions/11111111-1111-4111-8111-111111111111/anchor/parties");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ sender: { first_name: "Ada" }, receiver: { first_name: "Grace" } });
   });
 
   it("rejects anything that isn't a project key", () => {
@@ -123,6 +142,23 @@ describe("webhooks.constructEvent", () => {
 });
 
 describe("RampRunner (browser)", () => {
+  it("sends SEP-31 parties from the page with the client secret", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const runner = new RampRunner({
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      clientSecret: "rcs_secret",
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return new Response(JSON.stringify(session({ status: "AWAITING_PAYMENT", anchor_flow: "sep31" })), { status: 200 });
+      },
+    });
+    const s = await runner.provideParties({ receiver: { first_name: "Grace" } });
+    expect(s.status).toBe("AWAITING_PAYMENT");
+    expect(new URL(calls[0].url).pathname).toBe("/v1/client/sessions/11111111-1111-4111-8111-111111111111/anchor/parties");
+    expect((calls[0].init?.headers as Record<string, string>).Authorization).toBe("Bearer rcs_secret");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ receiver: { first_name: "Grace" } });
+  });
+
   it("signs and submits the payment, then follows the session to the end", async () => {
     const states = [
       session({ status: "AWAITING_PAYMENT", updated_at: "1", next_action: { type: "sign_payment", xdr: "UNSIGNED", network_passphrase: "Test SDF Network ; September 2015", destination: "G", amount: "10", asset: { code: "USDC", issuer: null }, memo: "m", memo_type: "text" } }),

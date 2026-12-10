@@ -600,14 +600,14 @@ stateDiagram-v2
   COMPLETED --> REFUNDED
 ```
 
-| Unified | Stripe | MoonPay | SEP-24 |
-|---|---|---|---|
-| `AWAITING_USER` | `initialized` | `waitingAuthorization` | `incomplete`, `pending_user`, `pending_trust` |
-| `AWAITING_PAYMENT` | `requires_payment` | `waitingPayment`, `waitingForDeposit` | `pending_user_transfer_start` |
-| `PROCESSING` | `fulfillment_processing` | `pending` | `pending_user_transfer_complete`, `pending_external`, `pending_anchor`, `pending_stellar` |
-| `COMPLETED` | `fulfillment_complete` | `completed` | `completed` |
-| `FAILED` | `rejected` | `failed` | `error`, `no_market`, `too_small`, `too_large` |
-| `EXPIRED` / `REFUNDED` | — | — | `expired` / `refunded` |
+| Unified | Stripe | MoonPay | SEP-24 / SEP-6 | SEP-31 |
+|---|---|---|---|---|
+| `AWAITING_USER` | `initialized` | `waitingAuthorization` | `incomplete`, `pending_user`, `pending_trust` | `pending_customer_info_update`, `pending_transaction_info_update` |
+| `AWAITING_PAYMENT` | `requires_payment` | `waitingPayment`, `waitingForDeposit` | `pending_user_transfer_start` | `pending_sender` |
+| `PROCESSING` | `fulfillment_processing` | `pending` | `pending_user_transfer_complete`, `pending_external`, `pending_anchor`, `pending_stellar` | `pending_stellar`, `pending_receiver`, `pending_external` |
+| `COMPLETED` | `fulfillment_complete` | `completed` | `completed` | `completed` |
+| `FAILED` | `rejected` | `failed` | `error`, `no_market`, `too_small`, `too_large` | `error` |
+| `EXPIRED` / `REFUNDED` | — | — | `expired` / `refunded` | `expired` / `refunded` |
 
 The rules are in [`src/domain/status.ts`](../src/domain/status.ts):
 

@@ -14,7 +14,7 @@ import { ApiError, badRequest, upstream } from "../lib/errors";
 import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
-import { receiverMemo } from "./sep31";
+import { amountRefusal, partyTypes, receiveInfo, receiverMemo, Sep12Client, Sep31Client, type CustomerRef } from "./sep31";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -22,6 +22,7 @@ import type {
   CreateInput,
   CreateResult,
   NextAction,
+  PartyRequest,
   QuoteIntent,
   QuoteOutcome,
   RampProvider,
@@ -522,6 +523,137 @@ export class AnchorProvider implements RampProvider {
     return this.sep6Request(meta.anchor, session, token);
   }
 
+  // ------------------------------------------------------------------ SEP-31
+
+  private sep31Clients(anchor: AnchorInfo): { sep31: Sep31Client; sep12: Sep12Client } {
+    if (!anchor.sep31Server || !anchor.kycServer) {
+      throw upstream("anchor_not_sep31", `${anchor.domain} does not publish a SEP-31 direct payment server and a SEP-12 KYC server.`);
+    }
+    return { sep31: new Sep31Client(anchor.sep31Server, this.fetchImpl), sep12: new Sep12Client(anchor.kycServer, this.fetchImpl) };
+  }
+
+  /**
+   * Where the sender and the receiver stand with the anchor's SEP-12 server.
+   * A party the anchor lists no customer type for needs nothing. Ids the
+   * anchor gives back are kept, so the next step (and the next payout) can
+   * name the customer instead of registering it again.
+   */
+  private async sep31Parties(
+    anchor: AnchorInfo,
+    meta: Sep31Meta,
+    token: string,
+  ): Promise<{ ready: true; meta: Sep31Meta } | { ready: false; update: StatusUpdate }> {
+    const { sep12 } = this.sep31Clients(anchor);
+    const next: Sep31Meta = { ...meta };
+    const missing: PartyRequest[] = [];
+    for (const role of ["sender", "receiver"] as const) {
+      const type = role === "sender" ? meta.senderType : meta.receiverType;
+      if (!type) continue;
+      const ref: CustomerRef = role === "sender" ? { type, id: meta.senderId } : { type, id: meta.receiverId, memo: meta.receiverMemo };
+      const customer = await sep12.getCustomer(ref, token);
+      if (customer.id) {
+        if (role === "sender") next.senderId = customer.id;
+        else next.receiverId = customer.id;
+      }
+      if (customer.status === "ACCEPTED") continue;
+      if (customer.status === "REJECTED") {
+        return {
+          ready: false,
+          update: {
+            status: "FAILED",
+            providerStatus: "customer_info_denied",
+            failureReason: `${anchor.domain} refused the ${role}${customer.message ? `: ${customer.message}` : "."}`,
+            nextAction: { type: "none" },
+            metadata: { sep31: next },
+          },
+        };
+      }
+      missing.push({ role, customer_type: type, fields: customer.fields, status: customer.status === "NEEDS_INFO" ? null : customer.status, customer_id: customer.id });
+    }
+    if (!missing.length) return { ready: true, meta: next };
+    const needsInfo = missing.some((p) => p.status === null);
+    return {
+      ready: false,
+      update: {
+        status: "AWAITING_USER",
+        providerStatus: needsInfo ? "customer_info_needed" : "customer_info_pending",
+        nextAction: { type: "provide_parties", parties: missing, message: needsInfo ? null : `${anchor.domain} is reviewing the customer information.` },
+        metadata: { sep31: next },
+      },
+    };
+  }
+
+  /**
+   * After sign-in: reads the anchor's SEP-31 /info for the asset (limits and
+   * the customer types it wants), then either asks for the parties it still
+   * needs or opens the payout.
+   */
+  async sep31Start(anchor: AnchorInfo, session: SessionContext, token: string, quote?: { quoteId: string; amount: string }): Promise<StatusUpdate> {
+    const { sep31 } = this.sep31Clients(anchor);
+    const entry = receiveInfo(await sep31.info(token), anchor.domain, session.assetCode);
+    const amount = quote?.amount ?? session.cryptoAmount?.toString();
+    if (!amount) throw badRequest("crypto_amount_required", "crypto_amount is required for a SEP-31 payout.");
+    const refusal = amountRefusal(entry, Number(amount), anchor.domain);
+    if (refusal) throw badRequest("anchor_amount_refused", refusal);
+    const types = partyTypes(entry);
+    const meta: Sep31Meta = {
+      ...sep31MetaOf(session),
+      senderType: types.sender,
+      receiverType: types.receiver,
+      quoteId: quote?.quoteId ?? null,
+      amount,
+    };
+    return this.sep31Continue(anchor, session, meta, token);
+  }
+
+  /** Asks for missing parties, or opens the payout once both are accepted. */
+  private async sep31Continue(anchor: AnchorInfo, session: SessionContext, meta: Sep31Meta, token: string): Promise<StatusUpdate> {
+    const parties = await this.sep31Parties(anchor, meta, token);
+    if (!parties.ready) return parties.update;
+    return this.sep31Open(anchor, session, parties.meta, token);
+  }
+
+  /** POST /transactions with the parties' ids, then the payment for the wallet to sign. */
+  private async sep31Open(anchor: AnchorInfo, session: SessionContext, meta: Sep31Meta, token: string): Promise<StatusUpdate> {
+    const { sep31 } = this.sep31Clients(anchor);
+    const created = await sep31.createTransaction(
+      {
+        amount: meta.amount ?? session.cryptoAmount!.toString(),
+        asset_code: sep31CodeOf(session.assetCode),
+        ...(session.assetIssuer ? { asset_issuer: session.assetIssuer } : {}),
+        destination_asset: meta.destinationAsset,
+        ...(meta.quoteId ? { quote_id: meta.quoteId } : {}),
+        ...(meta.senderId ? { sender_id: meta.senderId } : {}),
+        ...(meta.receiverId ? { receiver_id: meta.receiverId } : {}),
+        lang: "en",
+      },
+      token,
+    );
+    if (created.kind === "customer_info_needed") {
+      return {
+        status: "FAILED",
+        providerStatus: "customer_info_needed",
+        failureReason: `${anchor.domain} still wants customer information${created.customerType ? ` (${created.customerType})` : ""} after accepting both parties.`,
+        nextAction: { type: "none" },
+        metadata: { sep31: meta },
+      };
+    }
+    if (!created.account) {
+      // Newer anchors name the account to pay on GET /transactions/:id; the next poll builds the payment.
+      return { status: "AWAITING_PAYMENT", providerStatus: "pending_sender", providerRef: created.id, metadata: { sep31: meta }, nextAction: { type: "none" } };
+    }
+    const update = await this.toUpdate(session, {
+      id: created.id,
+      kind: "withdrawal",
+      status: "pending_user_transfer_start",
+      amount_in: meta.amount ?? session.cryptoAmount!.toString(),
+      withdraw_anchor_account: created.account,
+      withdraw_memo: created.memo ?? undefined,
+      withdraw_memo_type: created.memoType ?? undefined,
+    });
+    return { ...update, providerStatus: "pending_sender", metadata: { ...update.metadata, sep31: meta } };
+  }
+
   /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
   private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
     const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);
@@ -656,6 +788,15 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+/** SEP-31 calls XLM "native". */
+const sep31CodeOf = (code: string) => (code === "XLM" ? "native" : code);
+
+export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Meta {
+  const meta = ((session.metadata ?? {}) as { sep31?: Sep31Meta }).sep31;
+  if (!meta) throw badRequest("not_sep31", "This session is not a SEP-31 payout.");
+  return meta;
+}
 
 /** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
 type Sep6Response = {

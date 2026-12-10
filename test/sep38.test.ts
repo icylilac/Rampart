@@ -66,6 +66,11 @@ describe("testanchor.stellar.org's recorded responses", () => {
     expect(toml.KYC_SERVER).toBe("https://testanchor.stellar.org/sep12");
   });
 
+  it("finds the SEP-31 direct payment server for cross-border payouts", () => {
+    const toml = parseStellarToml(readFileSync(join(dir, "stellar.toml"), "utf8"));
+    expect(toml.DIRECT_PAYMENT_SERVER).toBe("https://testanchor.stellar.org/sep31");
+  });
+
   it("parses /info: Stellar assets and fiat with delivery methods", () => {
     const info = parseSep38Info(fixture("sep38-info.json"));
     const ids = info.assets.map((a) => a.asset);

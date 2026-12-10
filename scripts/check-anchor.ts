@@ -7,7 +7,8 @@
  * endpoints, and lists the deposit/withdraw assets from SEP-24 /info. If the
  * anchor publishes a SEP-38 quote server, lists the assets it quotes, the
  * pairs whose quote_id Rampart can pass into SEP-24, and an indicative price
- * for depositing `amount` (default 10) of fiat for USDC.
+ * for depositing `amount` (default 10) of fiat for USDC. If it publishes a
+ * SEP-31 direct payment server, lists what it pays out cross-border.
  */
 import { stellarAssetId } from "../src/domain/quote";
 import { AnchorProvider } from "../src/providers/anchor";
@@ -37,6 +38,21 @@ async function main() {
     const assets = Object.entries(info[kind] ?? {}).filter(([, a]) => a.enabled);
     const list = assets.map(([code, a]) => `${code}${a.min_amount !== undefined ? ` (${a.min_amount}–${a.max_amount ?? "∞"})` : ""}`);
     console.log(`${kind.padEnd(16)} ${list.join(", ") || "none"}`);
+  }
+
+  // SEP-31: cross-border payouts, with limits and the KYC each party needs.
+  if (anchor.sep31Server && anchor.kycServer) {
+    console.log(`SEP-31 server:   ${anchor.sep31Server}`);
+    const corridors = await provider.payoutCorridors(anchor.domain);
+    // testanchor.stellar.org answers {"receive":{}} without a SEP-10 token, so an empty list isn't proof of none.
+    if (!corridors.length) console.log("  payout         none listed publicly (an anchor may list them only to signed-in senders)");
+    for (const c of corridors) {
+      const limits = c.min_amount !== null || c.max_amount !== null ? ` ${c.min_amount ?? 0}–${c.max_amount ?? "∞"}` : "";
+      const kyc = `sender ${c.sender_types.join("/") || "none"}, receiver ${c.receiver_types.join("/") || "none"}`;
+      console.log(`  payout         ${c.asset}${limits}${c.enabled ? "" : " (off)"}: ${kyc}${c.quotes_supported ? ", quotes" : ""}${c.fiat_currencies ? ` → ${c.fiat_currencies.join(", ")}` : ""}`);
+    }
+  } else {
+    console.log("SEP-31 payouts:  none (no DIRECT_PAYMENT_SERVER and KYC_SERVER in stellar.toml)");
   }
 
   // SEP-38: the assets it quotes, and an indicative price for a USD → USDC deposit.

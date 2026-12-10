@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Reliable, non-custodial fiat on/off-ramps for Stellar.</b><br>
-  One API over Stripe, MoonPay, Transak and SEP-24/SEP-6 anchors, with every delivery verified on Stellar and recorded in a public contract.
+  One API over Stripe, MoonPay, Transak and SEP-24/SEP-6/SEP-31 anchors, including cross-border payouts, with every delivery verified on Stellar and recorded in a public contract.
 </p>
 
 <p align="center">
@@ -39,6 +39,7 @@ to the end, verifies the result on Stellar and writes a public receipt.
 | | |
 |---|---|
 | **One API** | Stripe Crypto Onramp, MoonPay, Transak and any SEP-24 or SEP-6 anchor behind one session API and one status lifecycle. |
+| **Cross-border payouts** | SEP-31: the wallet pays a receiving anchor, which pays someone else in their currency. Sender and receiver KYC pass through to the anchor, and their ids can be reused on the next payout. |
 | **Best route** | One quote call asks every anchor and card provider at once and ranks them by what the user actually gets. |
 | **Checks before paying** | Pre-flight catches unfunded accounts and missing trustlines and returns the fix as a transaction to sign. |
 | **Sponsored onboarding** | A project can pay a new wallet's account and trustline reserves, so users start with zero XLM. |
@@ -54,7 +55,7 @@ to the end, verifies the result on Stellar and writes a public receipt.
 flowchart LR
   App["Your app"] -- "API key" --> R["Rampart"]
   R -- "pre-flight" --> W["User's wallet"]
-  R --> P["Stripe · MoonPay · Transak · SEP-24 / SEP-6 anchors"]
+  R --> P["Stripe · MoonPay · Transak · SEP-24 / SEP-6 / SEP-31 anchors"]
   P -- "webhooks + polling" --> R
   R -- "verify delivery" --> H["Stellar"]
   R -- "record receipt" --> C["ramp-receipts contract"]
@@ -153,10 +154,39 @@ against Rampart without moving money.
 | Transak | ✓ | ✓ | USDC, XLM |
 | SEP-24 anchors (with SEP-38 quotes) | ✓ | ✓ | Per anchor |
 | SEP-6 anchors (no popup, SEP-12 KYC passed through) | ✓ | ✓ | Per anchor |
+| SEP-31 anchors (cross-border payouts to a receiver, with SEP-38 quotes) | | ✓ | Per anchor |
 
 `GET /v1/quotes` asks all of them at once and answers best first, with
 `best_quote_id` and how far each route trails it. Card providers' quotes are
 for comparing; anchors' can be bound to the session.
+
+### Cross-border payouts (SEP-31)
+
+Send USDC from a wallet to someone abroad, paid out by a receiving anchor in
+their currency:
+
+```ts
+const payout = await ramp.sessions.create({
+  direction: "OFF",
+  provider: "ANCHOR",
+  anchor_domain: "anchor.example",
+  anchor_flow: "sep31",
+  wallet_address: "G...",
+  crypto_amount: 50,
+  fiat_currency: "BRL", // what the receiver gets
+});
+// After the wallet signs in, next_action may be provide_parties:
+await ramp.sessions.provideParties(payout.id, {
+  sender: { first_name: "Ada", last_name: "Lovelace" },
+  receiver: { first_name: "Grace", last_name: "Hopper", bank_account_number: "..." },
+});
+// Then sign_payment: the wallet pays the anchor, the anchor pays the receiver.
+```
+
+The fields go straight to the anchor's SEP-12 server; Rampart keeps only the
+customer ids (`session.payout`), which skip the forms on the next payout.
+`GET /v1/payouts/corridors` lists what each anchor pays out. See the
+[reference](docs/reference.md#cross-border-payouts-sep-31).
 
 ## Repository
 
@@ -175,8 +205,9 @@ for comparing; anchors' can be bound to the session.
   the SDK, Docker, the receipts contract (live on testnet), sponsored
   onboarding, SEP-38 quotes (firm quotes confirmed with the anchor before
   their `quote_id` goes into SEP-24) and route comparison across anchors,
-  Stripe, MoonPay and Transak.
-- **Next:** SEP-31 and SEP-6 quotes, an operator dashboard and mainnet receipts.
+  Stripe, MoonPay and Transak, and SEP-31 cross-border payouts (sender and
+  receiver passed through SEP-12, firm quotes, payout corridors).
+- **Next:** SEP-6 quotes, an operator dashboard and mainnet receipts.
 
 ## Compliance
 

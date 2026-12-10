@@ -161,6 +161,38 @@ await ramp.sessions.quote(session.id);   // the firm quote, its expiry, and the 
 When no `quote_id` could be passed, `sep24_quote_id` is `null` and `note`
 says why; the deposit or withdrawal starts without it.
 
+### Cross-border payouts (SEP-31)
+
+A SEP-31 payout sends from the wallet to someone else, paid in their currency
+by a receiving anchor. List what each anchor pays out, then create the
+session as an off-ramp with `anchor_flow: "sep31"`:
+
+```ts
+const { data: corridors } = await ramp.payouts.corridors({ anchor_domain: "anchor.example" });
+// [{ asset: "USDC", min_amount: 1, max_amount: 10000, sender_types: ["sep31-sender"], receiver_types: ["sep31-receiver"], fiat_currencies: ["BRL"], ... }]
+
+const session = await ramp.sessions.create({
+  direction: "OFF", provider: "ANCHOR", anchor_domain: "anchor.example", anchor_flow: "sep31",
+  wallet_address, crypto_amount: 50, fiat_currency: "BRL",
+});
+```
+
+After the wallet signs in, `next_action` is `provide_parties` when the anchor
+still needs the sender or the receiver: `parties` lists each role, its
+SEP-12 customer type and the SEP-9 fields it asks for. Send them, together
+or one at a time:
+
+```ts
+await ramp.sessions.provideParties(session.id, {
+  sender: { first_name: "Ada", last_name: "Lovelace" },
+  receiver: { first_name: "Grace", last_name: "Hopper", bank_account_number: "…" },
+});
+```
+
+Rampart passes the fields to the anchor and keeps only its customer ids, in
+`session.payout` (`sender_id`, `receiver_id`). Pass them on the next payout to
+skip the forms. Then the session asks for `sign_payment`, like any off-ramp.
+
 ## Browser
 
 ```ts
@@ -185,6 +217,7 @@ const final = await runner.start(); // resolves at COMPLETED, FAILED, EXPIRED or
 | `stripe_onramp` | Loads Stripe's onramp scripts and mounts the widget in `stripe.element` |
 | `sign_sep10_challenge` | Wallet signs the anchor's challenge; submitted to the session |
 | `sign_payment` | Wallet signs the exact off-ramp payment (destination, amount, memo); submitted |
+| `deposit_instructions` · `provide_customer_info` · `provide_parties` | Nothing: they need your UI (bank details, KYC forms). Show them in `onUpdate` and keep the runner going; for SEP-31, send the form with `runner.provideParties({ sender, receiver })` |
 | `none` | Waits for the next status |
 
 Pass `onAction(action, session)` to handle any action yourself (return `true`). Browsers block popups that aren't started by a click, so for `open_url` you may prefer to render a button in `openUrl`. If the user declines to sign, `start()` rejects; call it again to retry.

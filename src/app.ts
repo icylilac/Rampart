@@ -3,7 +3,7 @@ import type { Provider } from "@prisma/client";
 import { StrKey } from "@stellar/stellar-sdk";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
-import { config } from "./config";
+import { anchorDomains, config } from "./config";
 import { ingestEvent } from "./engine/inbound";
 import { serializeSession, serializeTransition } from "./engine/serialize";
 import {
@@ -15,6 +15,7 @@ import {
   sessionEvents,
   submitAnchorAuth,
   submitCustomerInfo,
+  submitParties,
   submitTransaction,
 } from "./engine/sessions";
 import { requireApiKey, requireClientSecret } from "./http/auth";
@@ -24,7 +25,8 @@ import { reconcileOnce } from "./engine/reconciler";
 import { listWalletReceipts } from "./engine/receipts";
 import { safeEqual } from "./lib/crypto";
 import { ApiError, badRequest } from "./lib/errors";
-import { allProviders, provider as providerFor, sandbox } from "./providers/registry";
+import { allProviders, anchorProvider, provider as providerFor, sandbox } from "./providers/registry";
+import type { PayoutCorridor } from "./providers/anchor";
 import { SCENARIO_DESCRIPTIONS, SCENARIOS } from "./providers/sandbox";
 import { WebhookSignatureError } from "./providers/types";
 import { HorizonClient } from "./stellar/horizon";
@@ -66,8 +68,11 @@ const createSessionBody = z
     crypto_amount: amount.optional(),
     external_reference: z.string().trim().min(1).max(200).optional(),
     anchor_domain: z.string().trim().optional(),
-    /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
-    anchor_flow: z.enum(["sep24", "sep6"]).optional(),
+    /** ANCHOR only: "sep24" (interactive, default), "sep6" (non-interactive) or "sep31" (a cross-border payout). */
+    anchor_flow: z.enum(["sep24", "sep6", "sep31"]).optional(),
+    /** SEP-31: SEP-12 customer ids the anchor already knows, from an earlier payout. */
+    sender_id: z.string().trim().min(1).max(200).optional(),
+    receiver_id: z.string().trim().min(1).max(200).optional(),
     redirect_url: returnUrl.optional(),
     customer_ip: z.string().ip().optional(),
     lang: z.string().trim().max(10).optional(),
@@ -132,6 +137,7 @@ const quotesQuery = z
   .strict();
 
 const quotePairsQuery = z.object({ anchor_domain: z.string().trim().min(1).optional() }).strict();
+const corridorsQuery = quotePairsQuery;
 
 /** The quote exactly as GET /v1/quotes returned it; its signature decides whether it was altered. */
 const selectQuoteBody = z
@@ -175,6 +181,12 @@ const customerInfoBody = z
       .refine((f) => Object.keys(f).length > 0 && Object.keys(f).length <= 50, "Give between 1 and 50 fields."),
   })
   .strict();
+/** SEP-31: the sender's and/or receiver's SEP-9 fields, passed to the anchor's SEP-12 server, never stored. */
+const sep9Fields = customerInfoBody.shape.fields;
+const partiesBody = z
+  .object({ sender: sep9Fields.optional(), receiver: sep9Fields.optional() })
+  .strict()
+  .refine((b) => b.sender !== undefined || b.receiver !== undefined, "Give sender, receiver or both.");
 const idParams = z.object({ id: z.string().uuid() });
 
 // ------------------------------------------------------------------ server
@@ -347,6 +359,8 @@ export function buildServer(): FastifyInstance {
         externalReference: b.external_reference,
         anchorDomain: b.anchor_domain,
         anchorFlow: b.anchor_flow,
+        senderId: b.sender_id,
+        receiverId: b.receiver_id,
         redirectUrl: b.redirect_url,
         customerIp: b.customer_ip ?? request.ip,
         lang: b.lang,
@@ -408,6 +422,13 @@ export function buildServer(): FastifyInstance {
       return serializeSession(await submitCustomerInfo(await getSession(caller, id), fields));
     });
 
+    app.post("/v1/sessions/:id/anchor/parties", async (request) => {
+      const caller = await requireApiKey(request);
+      const { id } = idParams.parse(request.params);
+      const parties = partiesBody.parse(request.body);
+      return serializeSession(await submitParties(await getSession(caller, id), parties));
+    });
+
     app.post("/v1/sessions/:id/transactions", async (request) => {
       const caller = await requireApiKey(request);
       const { id } = idParams.parse(request.params);
@@ -438,6 +459,24 @@ export function buildServer(): FastifyInstance {
       const caller = await requireApiKey(request);
       const q = quotePairsQuery.parse(request.query);
       const { data, errors } = await listQuotePairs(caller, { anchorDomain: q.anchor_domain });
+      return { object: "list", data, errors };
+    });
+
+    // SEP-31: what each allowed anchor pays out, so a project can offer only payouts that will open.
+    app.get("/v1/payouts/corridors", async (request) => {
+      await requireApiKey(request);
+      const q = corridorsQuery.parse(request.query);
+      const domains = q.anchor_domain ? [q.anchor_domain.trim().toLowerCase()] : anchorDomains();
+      const data: (PayoutCorridor & { object: "payout_corridor" })[] = [];
+      const errors: { anchor_domain: string; code: string; message: string }[] = [];
+      for (const domain of domains) {
+        try {
+          data.push(...(await anchorProvider().payoutCorridors(domain)).map((c) => ({ object: "payout_corridor" as const, ...c })));
+        } catch (e) {
+          if (!(e instanceof ApiError)) throw e;
+          errors.push({ anchor_domain: domain, code: e.code, message: e.message });
+        }
+      }
       return { object: "list", data, errors };
     });
 
@@ -505,6 +544,15 @@ export function buildServer(): FastifyInstance {
         const { id } = idParams.parse(request.params);
         const { fields } = customerInfoBody.parse(request.body);
         return serializeSession(await submitCustomerInfo(await requireClientSecret(request, id), fields));
+      }),
+    );
+
+    app.post(
+      "/v1/client/sessions/:id/anchor/parties",
+      clientRoute(async (request) => {
+        const { id } = idParams.parse(request.params);
+        const parties = partiesBody.parse(request.body);
+        return serializeSession(await submitParties(await requireClientSecret(request, id), parties));
       }),
     );
 

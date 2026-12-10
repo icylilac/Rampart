@@ -26,8 +26,11 @@ export type CreateSessionInput = {
   cryptoAmount?: number;
   externalReference?: string;
   anchorDomain?: string;
-  /** ANCHOR only: "sep24" (interactive, default) or "sep6" (non-interactive). */
-  anchorFlow?: "sep24" | "sep6";
+  /** ANCHOR only: "sep24" (interactive, default), "sep6" (non-interactive) or "sep31" (a cross-border payout). */
+  anchorFlow?: "sep24" | "sep6" | "sep31";
+  /** SEP-31: SEP-12 customer ids the anchor already knows, from an earlier payout. */
+  senderId?: string;
+  receiverId?: string;
   redirectUrl?: string;
   customerIp?: string;
   lang?: string;
@@ -90,6 +93,13 @@ export async function createSession(
 
   if (input.anchorFlow && (input.provider ?? "SANDBOX") !== "ANCHOR") {
     throw badRequest("anchor_flow_requires_anchor", "anchor_flow is only for the ANCHOR provider.");
+  }
+  if ((input.senderId || input.receiverId) && input.anchorFlow !== "sep31") {
+    throw badRequest("parties_require_sep31", "sender_id and receiver_id are only for SEP-31 payouts (anchor_flow sep31).");
+  }
+  if (input.anchorFlow === "sep31") {
+    if (input.direction !== "OFF") throw badRequest("sep31_requires_off", "A SEP-31 payout sends from the wallet: use direction OFF.");
+    if (!input.fiatCurrency) throw badRequest("fiat_currency_required", "fiat_currency is required for a SEP-31 payout: the currency the receiver gets.");
   }
 
   // Choose the provider.
@@ -202,6 +212,8 @@ export async function createSession(
       customerIp: input.customerIp,
       anchorDomain: input.anchorDomain,
       anchorFlow: input.anchorFlow,
+      senderId: input.senderId,
+      receiverId: input.receiverId,
       lang: input.lang,
       sandboxScenario: input.sandboxScenario,
       simulating,
@@ -430,6 +442,15 @@ export async function submitCustomerInfo(session: RampSession, fields: Record<st
   const { anchorProvider } = await import("../providers/registry");
   const update = await anchorProvider().provideCustomerInfo(withSecrets(session), fields);
   return (await applyUpdate(session.id, update, "customer", "customer information sent to the anchor")).session;
+}
+
+/** SEP-31: the sender's and receiver's fields for the anchor, then the payout carries on. */
+export async function submitParties(session: RampSession, parties: Partial<Record<"sender" | "receiver", Record<string, string>>>): Promise<RampSession> {
+  if (session.provider !== "ANCHOR") throw badRequest("no_pending_parties", "This session is not waiting for the sender or receiver.");
+  const { anchorProvider } = await import("../providers/registry");
+  const roles = Object.keys(parties).join(" and ");
+  const update = await anchorProvider().provideParties(withSecrets(session), parties);
+  return (await applyUpdate(session.id, update, "customer", `${roles} sent to the anchor`)).session;
 }
 
 /** The wallet signed the payment the provider asked for (off-ramp). */

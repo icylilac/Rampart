@@ -84,4 +84,5 @@ export const PROVIDERS = [
   { name: "Stripe", detail: "Card to USDC and XLM", region: "US · EU", dirs: "On" },
   { name: "MoonPay", detail: "Cards and bank transfers", region: "Global", dirs: "On · Off" },
   { name: "SEP-24 anchors", detail: "Local bank rails", region: "Per anchor", dirs: "On · Off" },
+  { name: "SEP-31 anchors", detail: "Cross-border payouts to a receiver", region: "Per anchor", dirs: "Off" },
 ];

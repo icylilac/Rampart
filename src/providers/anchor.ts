@@ -12,8 +12,9 @@ import {
 import { anchorDomains } from "../config";
 import { ApiError, badRequest, upstream } from "../lib/errors";
 import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
-import { fromSep24 } from "../domain/status";
+import { fromSep24, fromSep31 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
+import { amountRefusal, memoTypeOf, partyTypes, receiveInfo, receiverMemo, Sep12Client, Sep31Client, type CustomerRef } from "./sep31";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -21,6 +22,7 @@ import type {
   CreateInput,
   CreateResult,
   NextAction,
+  PartyRequest,
   QuoteIntent,
   QuoteOutcome,
   RampProvider,
@@ -40,10 +42,45 @@ export type AnchorInfo = {
   sep6Server?: string | null;
   /** SEP-12 KYC server (KYC_SERVER), where SEP-6 customer information goes; SEP-12 falls back to the SEP-6 server without one. */
   kycServer?: string | null;
+  /** SEP-31 direct payment server (DIRECT_PAYMENT_SERVER), for cross-border payouts. */
+  sep31Server?: string | null;
 };
 
-/** How an anchor ramp runs: SEP-24's interactive popup, or SEP-6's API-only flow. */
-export type AnchorFlow = "sep24" | "sep6";
+/** One asset a receiving anchor pays out over SEP-31, as GET /v1/payouts/corridors lists it. */
+export type PayoutCorridor = {
+  anchor_domain: string;
+  asset: string;
+  enabled: boolean;
+  min_amount: number | null;
+  max_amount: number | null;
+  quotes_supported: boolean;
+  quotes_required: boolean;
+  /** SEP-12 customer types the anchor wants for each party; empty when it needs none. */
+  sender_types: string[];
+  receiver_types: string[];
+  /** Currencies the receiver can get, from the anchor's SEP-38 /info; null when it publishes no quote server. */
+  fiat_currencies: string[] | null;
+};
+
+/** What a SEP-31 session keeps between steps: who the parties are, and what the anchor opened. Never their KYC fields. */
+export type Sep31Meta = {
+  /** The receiver's currency as a SEP-38 asset (iso4217:BRL). */
+  destinationAsset: string;
+  /** The anchor's SEP-12 customer ids, once known. */
+  senderId: string | null;
+  receiverId: string | null;
+  /** The id memo the receiver is registered under (see receiverMemo). */
+  receiverMemo: string;
+  /** The SEP-12 types the anchor asked for, read from SEP-31 /info at sign-in. */
+  senderType?: string | null;
+  receiverType?: string | null;
+  /** The firm quote and amount the payout opens with, when one is bound. */
+  quoteId?: string | null;
+  amount?: string | null;
+};
+
+/** How an anchor ramp runs: SEP-24's interactive popup, SEP-6's API-only flow, or a SEP-31 payout to someone else. */
+export type AnchorFlow = "sep24" | "sep6" | "sep31";
 
 type Sep24Transaction = {
   id: string;
@@ -59,7 +96,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER", "DIRECT_PAYMENT_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -100,7 +137,7 @@ export class AnchorProvider implements RampProvider {
       directions: ["ON", "OFF"],
       assets: ["USDC"],
       fiat: [],
-      notes: `SEP-24 anchors: ${anchorDomains().join(", ")}. Fiat currencies and KYC depend on the anchor.`,
+      notes: `SEP-24, SEP-6 and SEP-31 anchors: ${anchorDomains().join(", ")}. Fiat currencies, payout countries and KYC depend on the anchor.`,
     };
   }
 
@@ -114,13 +151,16 @@ export class AnchorProvider implements RampProvider {
     if (!res.ok) throw upstream("anchor_toml_unavailable", `Could not load stellar.toml from ${normalized}.`);
     const toml = parseStellarToml(await res.text());
     if (!toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
-      throw upstream(flow === "sep6" ? "anchor_not_sep6" : "anchor_not_sep24", `${normalized} does not publish a SEP-10 endpoint and signing key.`);
+      throw upstream(flow === "sep24" ? "anchor_not_sep24" : `anchor_not_${flow}`, `${normalized} does not publish a SEP-10 endpoint and signing key.`);
     }
     if (flow === "sep24" && !toml.TRANSFER_SERVER_SEP0024) {
       throw upstream("anchor_not_sep24", `${normalized} does not publish SEP-24 and SEP-10 endpoints.`);
     }
     if (flow === "sep6" && !toml.TRANSFER_SERVER) {
       throw upstream("anchor_not_sep6", `${normalized} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
+    }
+    if (flow === "sep31" && (!toml.DIRECT_PAYMENT_SERVER || !toml.KYC_SERVER)) {
+      throw upstream("anchor_not_sep31", `${normalized} does not publish a SEP-31 direct payment server and a SEP-12 KYC server (DIRECT_PAYMENT_SERVER, KYC_SERVER).`);
     }
     const trim = (v: string | undefined) => (v ? v.replace(/\/+$/, "") : null);
     return {
@@ -131,6 +171,7 @@ export class AnchorProvider implements RampProvider {
       quoteServer: trim(toml.ANCHOR_QUOTE_SERVER),
       sep6Server: trim(toml.TRANSFER_SERVER),
       kycServer: trim(toml.KYC_SERVER),
+      sep31Server: trim(toml.DIRECT_PAYMENT_SERVER),
     };
   }
 
@@ -223,6 +264,10 @@ export class AnchorProvider implements RampProvider {
   async create(input: CreateInput): Promise<CreateResult> {
     if (!input.anchorDomain) throw badRequest("anchor_domain_required", "anchor_domain is required for the ANCHOR provider.");
     const flow: AnchorFlow = input.anchorFlow ?? "sep24";
+    if (flow === "sep31") {
+      if (input.direction !== "OFF") throw badRequest("sep31_requires_off", "A SEP-31 payout sends from the wallet: use direction OFF.");
+      if (!input.fiatCurrency) throw badRequest("fiat_currency_required", "fiat_currency is required for a SEP-31 payout: the currency the receiver gets.");
+    }
     const anchor = await this.discover(input.anchorDomain, flow);
 
     const url = new URL(anchor.webAuthEndpoint);
@@ -245,7 +290,21 @@ export class AnchorProvider implements RampProvider {
     return {
       status: "AWAITING_USER",
       providerStatus: "sep10_challenge",
-      metadata: { anchor, anchorFlow: flow, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
+      metadata: {
+        anchor,
+        anchorFlow: flow,
+        challengeHash: Buffer.from(challenge.tx.hash()).toString("hex"),
+        ...(flow === "sep31"
+          ? {
+              sep31: {
+                destinationAsset: fiatAssetId(input.fiatCurrency!.toUpperCase()),
+                senderId: input.senderId ?? null,
+                receiverId: input.receiverId ?? null,
+                receiverMemo: receiverMemo(input.sessionId),
+              } satisfies Sep31Meta,
+            }
+          : {}),
+      },
       nextAction: { type: "sign_sep10_challenge", xdr: transaction, network_passphrase: passphrase },
     };
   }
@@ -349,6 +408,17 @@ export class AnchorProvider implements RampProvider {
     const auth = (await authRes.json().catch(() => ({}))) as { token?: string; error?: string };
     if (!authRes.ok || !auth.token) {
       throw badRequest("anchor_auth_rejected", auth.error ?? "The anchor rejected the signed challenge.");
+    }
+
+    if (meta.anchorFlow === "sep31") {
+      const quote = opts.quote ? await this.sep31FirmQuote(meta.anchor, session, auth.token, opts.quote) : undefined;
+      const update = await this.sep31Start(
+        meta.anchor,
+        session,
+        auth.token,
+        quote?.quoteId && quote.firm ? { quoteId: quote.quoteId, amount: quote.firm.sell_amount } : undefined,
+      );
+      return { ...update, secrets: { sep10Token: auth.token }, quote };
     }
 
     if (meta.anchorFlow === "sep6") {
@@ -480,6 +550,296 @@ export class AnchorProvider implements RampProvider {
     return this.sep6Request(meta.anchor, session, token);
   }
 
+  // ------------------------------------------------------------------ SEP-31
+
+  /**
+   * What this anchor pays out over SEP-31: each Stellar asset it receives,
+   * with its limits, whether it takes quotes, the customer types it wants
+   * for each party, and the currencies it pays out (from its SEP-38 /info,
+   * when it publishes a quote server; null when it doesn't say).
+   */
+  async payoutCorridors(domain: string): Promise<PayoutCorridor[]> {
+    const anchor = await this.discover(domain, "sep31");
+    const info = await this.sep31Clients(anchor).sep31.info();
+    let currencies: string[] | null = null;
+    if (anchor.quoteServer) {
+      const quoted = await new Sep38Client(anchor.quoteServer, this.fetchImpl).info().catch(() => null);
+      currencies = quoted ? quoted.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code) : null;
+    }
+    return Object.entries(info.receive ?? {}).map(([code, entry]) => {
+      const types = (t?: { types?: Record<string, unknown> }) => Object.keys(t?.types ?? {});
+      return {
+        anchor_domain: anchor.domain,
+        asset: code === "native" ? "XLM" : code,
+        enabled: entry.enabled !== false,
+        min_amount: entry.min_amount ?? null,
+        max_amount: entry.max_amount ?? null,
+        quotes_supported: entry.quotes_supported ?? false,
+        quotes_required: entry.quotes_required ?? false,
+        sender_types: types(entry.sep12?.sender),
+        receiver_types: types(entry.sep12?.receiver),
+        fiat_currencies: currencies,
+      };
+    });
+  }
+
+  private sep31Clients(anchor: AnchorInfo): { sep31: Sep31Client; sep12: Sep12Client } {
+    if (!anchor.sep31Server || !anchor.kycServer) {
+      throw upstream("anchor_not_sep31", `${anchor.domain} does not publish a SEP-31 direct payment server and a SEP-12 KYC server.`);
+    }
+    return { sep31: new Sep31Client(anchor.sep31Server, this.fetchImpl), sep12: new Sep12Client(anchor.kycServer, this.fetchImpl) };
+  }
+
+  /**
+   * Where the sender and the receiver stand with the anchor's SEP-12 server.
+   * A party the anchor lists no customer type for needs nothing. Ids the
+   * anchor gives back are kept, so the next step (and the next payout) can
+   * name the customer instead of registering it again.
+   */
+  private async sep31Parties(
+    anchor: AnchorInfo,
+    meta: Sep31Meta,
+    token: string,
+  ): Promise<{ ready: true; meta: Sep31Meta } | { ready: false; update: StatusUpdate }> {
+    const { sep12 } = this.sep31Clients(anchor);
+    const next: Sep31Meta = { ...meta };
+    const missing: PartyRequest[] = [];
+    for (const role of ["sender", "receiver"] as const) {
+      const type = role === "sender" ? meta.senderType : meta.receiverType;
+      if (!type) continue;
+      const ref: CustomerRef = role === "sender" ? { type, id: meta.senderId } : { type, id: meta.receiverId, memo: meta.receiverMemo };
+      const customer = await sep12.getCustomer(ref, token);
+      if (customer.id) {
+        if (role === "sender") next.senderId = customer.id;
+        else next.receiverId = customer.id;
+      }
+      if (customer.status === "ACCEPTED") continue;
+      if (customer.status === "REJECTED") {
+        return {
+          ready: false,
+          update: {
+            status: "FAILED",
+            providerStatus: "customer_info_denied",
+            failureReason: `${anchor.domain} refused the ${role}${customer.message ? `: ${customer.message}` : "."}`,
+            nextAction: { type: "none" },
+            metadata: { sep31: next },
+          },
+        };
+      }
+      missing.push({ role, customer_type: type, fields: customer.fields, status: customer.status === "NEEDS_INFO" ? null : customer.status, customer_id: customer.id });
+    }
+    if (!missing.length) return { ready: true, meta: next };
+    const needsInfo = missing.some((p) => p.status === null);
+    return {
+      ready: false,
+      update: {
+        status: "AWAITING_USER",
+        providerStatus: needsInfo ? "customer_info_needed" : "customer_info_pending",
+        nextAction: { type: "provide_parties", parties: missing, message: needsInfo ? null : `${anchor.domain} is reviewing the customer information.` },
+        metadata: { sep31: next },
+      },
+    };
+  }
+
+  /**
+   * After sign-in: reads the anchor's SEP-31 /info for the asset (limits and
+   * the customer types it wants), then either asks for the parties it still
+   * needs or opens the payout.
+   */
+  async sep31Start(anchor: AnchorInfo, session: SessionContext, token: string, quote?: { quoteId: string; amount: string }): Promise<StatusUpdate> {
+    const { sep31 } = this.sep31Clients(anchor);
+    const entry = receiveInfo(await sep31.info(token), anchor.domain, session.assetCode);
+    const amount = quote?.amount ?? session.cryptoAmount?.toString();
+    if (!amount) throw badRequest("crypto_amount_required", "crypto_amount is required for a SEP-31 payout.");
+    const refusal = amountRefusal(entry, Number(amount), anchor.domain);
+    if (refusal) throw badRequest("anchor_amount_refused", refusal);
+    const types = partyTypes(entry);
+    const meta: Sep31Meta = {
+      ...sep31MetaOf(session),
+      senderType: types.sender,
+      receiverType: types.receiver,
+      quoteId: quote?.quoteId ?? null,
+      amount,
+    };
+    return this.sep31Continue(anchor, session, meta, token);
+  }
+
+  /**
+   * The firm quote a SEP-31 payout opens with (SEP-38, context sep31), when
+   * the anchor quotes the pair: the bound one read back if it's already firm,
+   * otherwise a new one, checked by the intent and confirmed against the
+   * anchor's copy. Never throws: without one the payout opens at the
+   * anchor's own rate, and the outcome says why.
+   */
+  private async sep31FirmQuote(anchor: AnchorInfo, session: SessionContext, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    if (!anchor.quoteServer) return none(`${anchor.domain} publishes no SEP-38 quote server.`);
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      const entry = receiveInfo(await this.sep31Clients(anchor).sep31.info(token), anchor.domain, session.assetCode);
+      if (entry.quotes_supported === false) return none(`${anchor.domain}'s SEP-31 /info says ${session.assetCode} payouts don't take quotes.`);
+      if (!quotesPair(await client.info(), intent.sellAsset, intent.buyAsset)) return none(`${anchor.domain}'s quote server doesn't list ${intent.sellAsset} → ${intent.buyAsset}.`);
+    } catch (e) {
+      return none(e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.`);
+    }
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, anchor.domain);
+    let firm: NormalizedQuote;
+    try {
+      const q = await client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep31" },
+        token,
+      );
+      firm = fromSep38Quote(q, anchor.domain);
+    } catch (e) {
+      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+    }
+    try {
+      intent.accept(firm);
+    } catch (e) {
+      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+    }
+    const unconfirmed = await this.confirmFirmQuote(client, firm, token, anchor.domain);
+    if (unconfirmed) return none(unconfirmed);
+    return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * The sender's and the receiver's SEP-9 fields, for the parties the
+   * session's provide_parties action lists: each goes to the anchor's SEP-12
+   * server (the receiver under its own memo), then the payout carries on.
+   * Rampart passes the fields through and keeps only the customer ids.
+   */
+  async provideParties(session: SessionContext, given: Partial<Record<"sender" | "receiver", Record<string, string>>>): Promise<StatusUpdate> {
+    const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
+    const token = session.secrets.sep10Token;
+    const action = session.nextAction as NextAction | null;
+    if (meta.anchorFlow !== "sep31" || !meta.anchor || !token || action?.type !== "provide_parties") {
+      throw badRequest("no_pending_parties", "This session is not waiting for the sender or receiver.");
+    }
+    const wanted = new Map(action.parties.map((p) => [p.role, p]));
+    const roles = (["sender", "receiver"] as const).filter((r) => given[r]);
+    if (!roles.length) throw badRequest("no_parties_given", "Give the sender's or the receiver's fields.");
+    for (const role of roles) {
+      if (!wanted.has(role)) throw badRequest("party_not_needed", `${meta.anchor.domain} isn't asking for the ${role}.`);
+    }
+    const sep31 = { ...sep31MetaOf(session) };
+    const { sep12 } = this.sep31Clients(meta.anchor);
+    for (const role of roles) {
+      const party = wanted.get(role)!;
+      const ref: CustomerRef =
+        role === "sender" ? { type: party.customer_type, id: sep31.senderId } : { type: party.customer_type, id: sep31.receiverId, memo: sep31.receiverMemo };
+      const id = await sep12.putCustomer(ref, given[role]!, token);
+      if (role === "sender") sep31.senderId = id;
+      else sep31.receiverId = id;
+    }
+    return this.sep31Continue(meta.anchor, session, sep31, token);
+  }
+
+  /** The payout as the anchor sees it now (GET /transactions/:id), or the parties again while they're missing. */
+  private async sep31Poll(anchor: AnchorInfo, session: SessionContext, token: string): Promise<StatusUpdate | null> {
+    const meta = sep31MetaOf(session);
+    if (!session.providerRef) {
+      // Waiting on the parties: ask again, which opens the payout once the anchor accepts them.
+      if (session.providerStatus === "customer_info_needed" || session.providerStatus === "customer_info_pending") {
+        return this.sep31Continue(anchor, session, meta, token);
+      }
+      return null;
+    }
+    const { status: http, transaction: tx } = await this.sep31Clients(anchor).sep31.getTransaction(session.providerRef, token);
+    if (http === 401 || http === 403) {
+      return {
+        status: session.status,
+        providerStatus: session.providerStatus ?? "unknown",
+        failureReason: "The anchor session token expired; the user must sign in to the anchor again to refresh status.",
+      };
+    }
+    if (!tx) throw upstream("anchor_status_failed", `Anchor status request failed (HTTP ${http}).`);
+    const status = fromSep31(tx.status) ?? session.status;
+
+    if (tx.status === "pending_sender" && !session.stellarTxHash) {
+      const withdraw = ((session.metadata ?? {}) as { withdraw?: { destination: string; memo: string | null; memoType: string | null } }).withdraw;
+      const account = tx.stellar_account_id ?? withdraw?.destination;
+      if (!account) return { status, providerStatus: tx.status, providerRef: tx.id };
+      const update = await this.toUpdate(session, {
+        id: tx.id,
+        kind: "withdrawal",
+        status: "pending_user_transfer_start",
+        amount_in: tx.amount_in ?? meta.amount ?? session.cryptoAmount?.toString(),
+        withdraw_anchor_account: account,
+        withdraw_memo: tx.stellar_memo ?? withdraw?.memo ?? undefined,
+        withdraw_memo_type: memoTypeOf(tx.stellar_memo_type) ?? (withdraw?.memoType as "text" | "id" | "hash" | null) ?? undefined,
+      });
+      return { ...update, providerStatus: tx.status };
+    }
+
+    if (tx.status === "pending_customer_info_update") {
+      const parties = await this.sep31Parties(anchor, meta, token);
+      if (!parties.ready) return { ...parties.update, providerStatus: tx.status, providerRef: tx.id };
+    }
+
+    return {
+      status,
+      providerStatus: tx.status,
+      providerRef: tx.id,
+      stellarTxHash: tx.stellar_transaction_id ?? undefined,
+      failureReason:
+        status === "FAILED"
+          ? (tx.status_message ?? `Anchor reported ${tx.status}.`)
+          : status === "AWAITING_USER"
+            ? (tx.required_info_message ?? `${anchor.domain} needs more information about the payout.`)
+            : undefined,
+      nextAction: status === "AWAITING_USER" || status === "PROCESSING" || TERMINAL_SEP31.has(tx.status) ? { type: "none" } : undefined,
+    };
+  }
+
+  /** Asks for missing parties, or opens the payout once both are accepted. */
+  private async sep31Continue(anchor: AnchorInfo, session: SessionContext, meta: Sep31Meta, token: string): Promise<StatusUpdate> {
+    const parties = await this.sep31Parties(anchor, meta, token);
+    if (!parties.ready) return parties.update;
+    return this.sep31Open(anchor, session, parties.meta, token);
+  }
+
+  /** POST /transactions with the parties' ids, then the payment for the wallet to sign. */
+  private async sep31Open(anchor: AnchorInfo, session: SessionContext, meta: Sep31Meta, token: string): Promise<StatusUpdate> {
+    const { sep31 } = this.sep31Clients(anchor);
+    const created = await sep31.createTransaction(
+      {
+        amount: meta.amount ?? session.cryptoAmount!.toString(),
+        asset_code: sep31CodeOf(session.assetCode),
+        ...(session.assetIssuer ? { asset_issuer: session.assetIssuer } : {}),
+        destination_asset: meta.destinationAsset,
+        ...(meta.quoteId ? { quote_id: meta.quoteId } : {}),
+        ...(meta.senderId ? { sender_id: meta.senderId } : {}),
+        ...(meta.receiverId ? { receiver_id: meta.receiverId } : {}),
+        lang: "en",
+      },
+      token,
+    );
+    if (created.kind === "customer_info_needed") {
+      return {
+        status: "FAILED",
+        providerStatus: "customer_info_needed",
+        failureReason: `${anchor.domain} still wants customer information${created.customerType ? ` (${created.customerType})` : ""} after accepting both parties.`,
+        nextAction: { type: "none" },
+        metadata: { sep31: meta },
+      };
+    }
+    if (!created.account) {
+      // Newer anchors name the account to pay on GET /transactions/:id; the next poll builds the payment.
+      return { status: "AWAITING_PAYMENT", providerStatus: "pending_sender", providerRef: created.id, metadata: { sep31: meta }, nextAction: { type: "none" } };
+    }
+    const update = await this.toUpdate(session, {
+      id: created.id,
+      kind: "withdrawal",
+      status: "pending_user_transfer_start",
+      amount_in: meta.amount ?? session.cryptoAmount!.toString(),
+      withdraw_anchor_account: created.account,
+      withdraw_memo: created.memo ?? undefined,
+      withdraw_memo_type: created.memoType ?? undefined,
+    });
+    return { ...update, providerStatus: "pending_sender", metadata: { ...update.metadata, sep31: meta } };
+  }
+
   /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
   private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
     const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);
@@ -492,6 +852,7 @@ export class AnchorProvider implements RampProvider {
     const meta = (session.metadata ?? {}) as { anchor?: AnchorInfo; anchorFlow?: AnchorFlow };
     const token = session.secrets.sep10Token;
     if (!meta.anchor || !token) return null;
+    if (meta.anchorFlow === "sep31") return this.sep31Poll(meta.anchor, session, token);
     const sep6 = meta.anchorFlow === "sep6";
     // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
     if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
@@ -614,6 +975,17 @@ export class AnchorProvider implements RampProvider {
 }
 
 const num = (v?: string | null) => (v ? Number(v) : undefined);
+
+const TERMINAL_SEP31 = new Set(["completed", "refunded", "expired", "error"]);
+
+/** SEP-31 calls XLM "native". */
+const sep31CodeOf = (code: string) => (code === "XLM" ? "native" : code);
+
+export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Meta {
+  const meta = ((session.metadata ?? {}) as { sep31?: Sep31Meta }).sep31;
+  if (!meta) throw badRequest("not_sep31", "This session is not a SEP-31 payout.");
+  return meta;
+}
 
 /** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
 type Sep6Response = {

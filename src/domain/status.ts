@@ -139,3 +139,32 @@ export function fromSep24(status: string): SessionStatus | null {
       return null;
   }
 }
+
+/**
+ * SEP-31 transaction statuses (GET /transactions/:id on the receiving
+ * anchor's direct payment server). The sender pays on Stellar while the
+ * transaction is pending_sender; after that the anchor pays the receiver.
+ */
+export function fromSep31(status: string): SessionStatus | null {
+  switch (status) {
+    case "pending_customer_info_update":
+    case "pending_transaction_info_update":
+      return "AWAITING_USER";
+    case "pending_sender":
+      return "AWAITING_PAYMENT";
+    case "pending_stellar":
+    case "pending_receiver":
+    case "pending_external":
+      return "PROCESSING";
+    case "completed":
+      return "COMPLETED";
+    case "refunded":
+      return "REFUNDED";
+    case "expired":
+      return "EXPIRED";
+    case "error":
+      return "FAILED";
+    default:
+      return null;
+  }
+}

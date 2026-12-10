@@ -99,6 +99,20 @@ export class RampRunner {
     }
   }
 
+  /**
+   * SEP-31: sends the sender's and/or receiver's fields from your form
+   * (next_action: provide_parties) with the session's client secret, and
+   * wakes the runner so it carries on with the payout straight away.
+   */
+  async provideParties(parties: { sender?: Record<string, string>; receiver?: Record<string, string> }): Promise<RampSession> {
+    const session = await request<RampSession>(this.opts, "POST", `v1/client/sessions/${encodeURIComponent(this.options.sessionId)}/anchor/parties`, {
+      body: parties,
+    });
+    this.notify(session);
+    this.wake?.();
+    return session;
+  }
+
   /** Stops polling; start() resolves with the latest session. */
   stop() {
     this.stopped = true;
@@ -150,6 +164,8 @@ export class RampRunner {
       // form for the anchor's customer fields. Handle them in onAction; the runner keeps polling meanwhile.
       case "deposit_instructions":
       case "provide_customer_info":
+      // SEP-31 likewise: who sends and who receives is your form; send it with provideParties below.
+      case "provide_parties":
       case "none":
         return null;
     }

@@ -224,6 +224,98 @@ sequenceDiagram
 - **Statuses.** SEP-6 and SEP-24 share `GET /transaction` and its statuses,
   so both map through the same table.
 
+### Cross-border payouts (SEP-31)
+
+A SEP-31 payout sends money to **someone else, in another country**: the
+wallet pays USDC on Stellar to a receiving anchor, and the anchor pays the
+receiver in their currency (a bank transfer, mobile money, …). Create the
+session as an off-ramp with `"provider": "ANCHOR", "anchor_flow": "sep31"`,
+the amount in `crypto_amount` and the receiver's currency in
+`fiat_currency`. The anchor must publish `DIRECT_PAYMENT_SERVER` and
+`KYC_SERVER` in its stellar.toml.
+
+Rampart plays the sending client, and stays non-custodial: the wallet signs
+the SEP-10 challenge and the payment, and the anchor pays out.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant P as Project
+  participant R as Rampart
+  participant A as Receiving anchor (SEP-10 / 12 / 31)
+  participant W as Wallet
+
+  P->>R: POST /v1/sessions {anchor_flow: sep31, direction: OFF, crypto_amount, fiat_currency}
+  R-->>P: next_action sign_sep10_challenge
+  W->>R: signed challenge (POST /v1/sessions/:id/anchor/auth)
+  R->>A: SEP-10 token, SEP-31 GET /info (limits, customer types)
+  R->>A: SEP-12 GET /customer for the sender and the receiver
+  alt a party is missing
+    R-->>P: next_action provide_parties {parties: [{role, customer_type, fields}]}
+    P->>R: POST /v1/sessions/:id/anchor/parties {sender, receiver}
+    R->>A: SEP-12 PUT /customer (the receiver under its own memo)
+  end
+  R->>A: SEP-31 POST /transactions {amount, destination_asset, sender_id, receiver_id, quote_id?}
+  A-->>R: {id, stellar_account_id, stellar_memo}
+  R-->>P: next_action sign_payment (AWAITING_PAYMENT)
+  W->>R: signed payment (POST /v1/sessions/:id/transactions)
+  R->>A: GET /transactions/:id (reconciler) until completed
+```
+
+- **The parties.** After sign-in, Rampart reads the anchor's SEP-31 `/info`
+  for the asset: its limits, and the SEP-12 customer type it wants for the
+  sender and for the receiver (the first it lists for each; a party with no
+  type needs nothing). It then asks the KYC server about each. Any party the
+  anchor doesn't accept yet comes back in `next_action: {type:
+  "provide_parties", parties: [{role, customer_type, fields: [{name,
+  description, optional, choices}], status, customer_id}]}`, required fields
+  first. Send them with `POST /v1/sessions/:id/anchor/parties` (or
+  `/v1/client/...`) as `{"sender": {...}, "receiver": {...}}`, together or
+  one at a time. Each goes form-encoded to SEP-12 `PUT /customer` with the
+  wallet's token; **Rampart stores none of the fields**, only the ids the
+  anchor gives back.
+- **Two customers on one account.** The sender and the receiver are both
+  registered under the wallet's SEP-10 account, so the receiver gets an id
+  memo derived from the session (`memo`, `memo_type: id`), as SEP-12 allows,
+  and the two records never mix.
+- **Reusing parties.** The session's `payout` shows `destination_asset`,
+  `sender_id` and `receiver_id`. Pass the ids as `sender_id` and
+  `receiver_id` on the next payout and the anchor's accepted customers are
+  used straight away, with no forms.
+- **Opening the payout.** Once both parties are accepted, Rampart calls
+  `POST /transactions` with the amount, `destination_asset`
+  (`iso4217:BRL`), the customer ids and, when bound, the firm quote's
+  `quote_id`. The answer's `stellar_account_id` and memo become a
+  `sign_payment` action, checked on submit like any withdrawal. Anchors that
+  only name the account on `GET /transactions/:id` get the payment built on
+  the next poll.
+- **Quotes.** A bound [quote](#quotes-sep-38) is made firm at sign-in with
+  SEP-38 `context: "sep31"` (or read back if already firm), checked, and its
+  id opens the payout, with the quote's sell amount as `amount`. The
+  session's `quote` says which `quote_id` was used, or why none was.
+- **Limits.** An amount outside the anchor's `min_amount`/`max_amount` is
+  refused at sign-in (`anchor_amount_refused`).
+- **Verification and receipts** are the same as any off-ramp: the payment to
+  the anchor's account, with its memo, is checked on Stellar, and the
+  verified delivery is recorded in the receipts contract.
+
+| Anchor answers | Session |
+|---|---|
+| SEP-12 customer `NEEDS_INFO` | `AWAITING_USER`, `customer_info_needed`, `provide_parties` with its fields |
+| SEP-12 customer `PROCESSING` | `AWAITING_USER`, `customer_info_pending`, `provide_parties` with `status: "PROCESSING"`; each reconciler pass asks again |
+| SEP-12 customer `REJECTED` | `FAILED`, with the anchor's message |
+| `POST /transactions` → `{id, stellar_account_id, stellar_memo}` | `AWAITING_PAYMENT`, `pending_sender`, `next_action: sign_payment` |
+| `pending_customer_info_update` | `AWAITING_USER`, `provide_parties` for the party to update |
+| `pending_stellar`, `pending_receiver`, `pending_external` | `PROCESSING` |
+| `completed` / `refunded` / `expired` / `error` | `COMPLETED` / `REFUNDED` / `EXPIRED` / `FAILED` |
+
+`GET /v1/payouts/corridors[?anchor_domain=]` lists what each allowed anchor
+pays out: per asset its limits, whether it takes quotes, the customer types
+for each party and the currencies the receiver can get (from SEP-38 `/info`).
+Some anchors (testanchor.stellar.org among them) list their SEP-31 assets
+only to a signed-in sender, so an empty list there isn't proof of none; the
+session reads `/info` again with the wallet's token.
+
 ### Sponsored onboarding (testnet)
 
 A wallet that has never existed can't hold USDC: it needs an account (1 XLM
@@ -508,14 +600,14 @@ stateDiagram-v2
   COMPLETED --> REFUNDED
 ```
 
-| Unified | Stripe | MoonPay | SEP-24 |
-|---|---|---|---|
-| `AWAITING_USER` | `initialized` | `waitingAuthorization` | `incomplete`, `pending_user`, `pending_trust` |
-| `AWAITING_PAYMENT` | `requires_payment` | `waitingPayment`, `waitingForDeposit` | `pending_user_transfer_start` |
-| `PROCESSING` | `fulfillment_processing` | `pending` | `pending_user_transfer_complete`, `pending_external`, `pending_anchor`, `pending_stellar` |
-| `COMPLETED` | `fulfillment_complete` | `completed` | `completed` |
-| `FAILED` | `rejected` | `failed` | `error`, `no_market`, `too_small`, `too_large` |
-| `EXPIRED` / `REFUNDED` | — | — | `expired` / `refunded` |
+| Unified | Stripe | MoonPay | SEP-24 / SEP-6 | SEP-31 |
+|---|---|---|---|---|
+| `AWAITING_USER` | `initialized` | `waitingAuthorization` | `incomplete`, `pending_user`, `pending_trust` | `pending_customer_info_update`, `pending_transaction_info_update` |
+| `AWAITING_PAYMENT` | `requires_payment` | `waitingPayment`, `waitingForDeposit` | `pending_user_transfer_start` | `pending_sender` |
+| `PROCESSING` | `fulfillment_processing` | `pending` | `pending_user_transfer_complete`, `pending_external`, `pending_anchor`, `pending_stellar` | `pending_stellar`, `pending_receiver`, `pending_external` |
+| `COMPLETED` | `fulfillment_complete` | `completed` | `completed` | `completed` |
+| `FAILED` | `rejected` | `failed` | `error`, `no_market`, `too_small`, `too_large` | `error` |
+| `EXPIRED` / `REFUNDED` | — | — | `expired` / `refunded` | `expired` / `refunded` |
 
 The rules are in [`src/domain/status.ts`](../src/domain/status.ts):
 
@@ -545,16 +637,18 @@ signatures, so the API key never leaves the project's server.
 | `GET` | `/v1/sessions/:id/events` | Status history and the provider events received | ✅ |
 | `POST` | `/v1/sessions/:id/anchor/auth` | Submit the wallet-signed SEP-10 challenge; passes the bound [quote](#quotes-sep-38)'s `quote_id` to SEP-24 when the anchor takes it | ✅ |
 | `POST` | `/v1/sessions/:id/anchor/customer` | SEP-6: send the customer's SEP-9 fields to the anchor's SEP-12 server (passed through, not stored), then ask for the deposit or withdrawal again | ✅ |
+| `POST` | `/v1/sessions/:id/anchor/parties` | SEP-31: send the sender's and/or receiver's SEP-9 fields to the anchor's SEP-12 server (passed through, not stored), then open the payout | ✅ |
 | `POST` | `/v1/sessions/:id/transactions` | Submit the wallet-signed withdraw payment | ✅ |
 | `POST` | `/v1/sessions/:id/refresh` | Poll the provider now | ✅ |
 | `GET` | `/v1/quotes` | Normalized, signed [quotes](#quotes-sep-38) for a trade or a session: SEP-38 anchors (live) or the sandbox (test) | ✅ |
 | `GET` | `/v1/quotes/pairs` | The pairs that can be quoted (sandbox or each allowed anchor), and whether a quote for each reaches the flow as `quote_id` | ✅ |
+| `GET` | `/v1/payouts/corridors` | SEP-31: what each allowed anchor pays out (assets, limits, quotes, party types, currencies) | ✅ |
 | `POST` | `/v1/sessions/:id/quote` | Select a quote for the session: checked, then bound to it | ✅ |
 | `GET` | `/v1/sessions/:id/quote` | The session's bound quote, and the `quote_id` its anchor got | ✅ |
 | `GET` | `/v1/sponsorships/:id` | A sponsored onboarding and its status | ✅ |
 | `POST` | `/v1/sponsorships/:id/submit` | Submit the onboarding signed by the wallet and the sponsor; checked again first | ✅ |
 | `POST` | `/v1/sandbox/sessions/:id/advance` | Test mode: jump to the scenario's next step | ✅ |
-| `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../anchor/customer` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
+| `GET` · `POST` | `/v1/client/sessions/:id` · `.../anchor/auth` · `.../anchor/customer` · `.../anchor/parties` · `.../transactions` | Browser endpoints, authenticated with the session's client secret (CORS enabled) | ✅ |
 | `GET` | `/v1/receipts?wallet=G…` | Public, no key: a wallet's recorded on-chain receipts, for the [receipts explorer](#receipts-explorer) (CORS enabled) | ✅ |
 | `POST` | `/webhooks/stripe` · `/webhooks/moonpay` · `/webhooks/transak` | Inbound provider webhooks (verified, deduplicated) | ✅ |
 
@@ -566,6 +660,9 @@ signatures, so the API key never leaves the project's server.
 | `open_url` | Open the provider or anchor URL (MoonPay widget, anchor KYC, more info) |
 | `sign_sep10_challenge` | Wallet signs `xdr` to authenticate with the anchor |
 | `sign_payment` | Wallet signs the withdraw payment (destination, amount, memo included) |
+| `deposit_instructions` | SEP-6: show where to send the fiat |
+| `provide_customer_info` | SEP-6: collect the anchor's SEP-9 fields |
+| `provide_parties` | SEP-31: collect the sender's and/or receiver's SEP-9 fields |
 | `none` | Nothing to do; wait for status updates |
 
 Outbound webhooks (`ramp_session.updated`) are signed with
@@ -1134,7 +1231,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] Quote comparison across anchors, Stripe and MoonPay (and Transak), ranked best first
 - [x] Transak adapter: buy and sell widget, JWT-signed webhooks, order polling and quotes
 - [x] SEP-6 (non-interactive) anchors, with SEP-12 KYC passed through
-- [ ] SEP-31 (cross-border) anchors
+- [x] SEP-31 cross-border payouts: parties through SEP-12, firm quotes (context sep31), payout corridors
 - [ ] SEP-6 quotes (`deposit-exchange`, `withdraw-exchange`)
 - [ ] Dashboard for project operators (sessions, failures, delivery logs)
 - [ ] Metrics and alerting on stuck sessions

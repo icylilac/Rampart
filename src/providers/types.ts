@@ -29,7 +29,27 @@ export type NextAction =
     }
   /** SEP-6: the anchor needs these SEP-9 customer fields first (POST /v1/sessions/:id/anchor/customer), or is reviewing them. */
   | { type: "provide_customer_info"; fields: string[]; status: string | null; more_info_url: string | null }
+  /**
+   * SEP-31: the receiving anchor needs to know who sends and who receives the
+   * payout (SEP-12 customers). Send their fields with POST
+   * /v1/sessions/:id/anchor/parties; only the parties listed are missing.
+   */
+  | { type: "provide_parties"; parties: PartyRequest[]; message: string | null }
   | { type: "none" };
+
+/** One SEP-31 party the receiving anchor still needs, with the SEP-9 fields it asks for. */
+export type PartyRequest = {
+  role: "sender" | "receiver";
+  /** The SEP-12 customer type the anchor asked for (e.g. sep31-sender, sep31-receiver). */
+  customer_type: string;
+  fields: PartyField[];
+  /** SEP-12 status when the customer exists but isn't accepted yet: NEEDS_INFO, PROCESSING. */
+  status: string | null;
+  /** The anchor's id for the customer, once it has one. */
+  customer_id: string | null;
+};
+
+export type PartyField = { name: string; description: string | null; optional: boolean; choices: string[] | null };
 
 export type CreateInput = {
   sessionId: string;
@@ -42,8 +62,11 @@ export type CreateInput = {
   redirectUrl?: string;
   customerIp?: string;
   anchorDomain?: string;
-  /** Anchors: SEP-24's interactive flow (default) or SEP-6's API-only one. */
-  anchorFlow?: "sep24" | "sep6";
+  /** Anchors: SEP-24's interactive flow (default), SEP-6's API-only one, or a SEP-31 cross-border payout. */
+  anchorFlow?: "sep24" | "sep6" | "sep31";
+  /** SEP-31: customer ids the receiving anchor already knows (from an earlier payout), to skip KYC. */
+  senderId?: string;
+  receiverId?: string;
   lang?: string;
   /** Sandbox only: which scripted scenario to run. */
   sandboxScenario?: string;

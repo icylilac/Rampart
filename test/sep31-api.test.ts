@@ -270,3 +270,43 @@ describe("the anchor's limits", () => {
     expect((body as unknown as { error: { code: string; message: string } }).error).toMatchObject({ code: "anchor_amount_refused", message: `${ANCHOR_DOMAIN} takes at most 1000 per payout.` });
   });
 });
+
+describe("a bound quote", () => {
+  it("is made firm with context sep31 at sign-in and its quote_id opens the payout", async () => {
+    const { wallet, session } = await payout({ fiat_currency: "USD", crypto_amount: 5 });
+    const listed = await app.inject({ method: "GET", url: `/v1/quotes?${new URLSearchParams({ session_id: session.id })}`, headers: auth() });
+    expect(listed.statusCode).toBe(200);
+    const q = (listed.json() as { data: { id: string; sell_amount: string }[] }).data[0]!;
+    const selected = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/quote`, headers: auth(), payload: { quote: q } });
+    expect(selected.statusCode).toBe(200);
+
+    const { body } = await signIn(wallet, session);
+    expect(anchor.state.quoteRequests.at(-1)).toMatchObject({ sell_amount: "5", buy_asset: "iso4217:USD", context: "sep31" });
+    const done = (await parties(session.id, { sender, receiver })).json() as Session;
+    const sent = anchor.state.sep31Requests.at(-1)!;
+    expect(sent.quote_id).toMatch(/^00000000-0000-4000-8000-/);
+    expect(sent).toMatchObject({ amount: "5", destination_asset: "iso4217:USD" });
+    expect(done.payout!.quote_id).toBe(sent.quote_id);
+    expect((body as unknown as { quote: { status: string; sep24_quote_id: string } }).quote).toMatchObject({ status: "USED", sep24_quote_id: sent.quote_id });
+  });
+});
+
+describe("paying the anchor", () => {
+  it("refuses a signed payment that doesn't match the anchor's account, amount or memo", async () => {
+    const { wallet, session } = await payout();
+    await signIn(wallet, session);
+    const open = (await parties(session.id, { sender, receiver })).json() as Session;
+    const { Account, Asset, Memo, Networks, Operation, TransactionBuilder: Builder } = await import("@stellar/stellar-sdk");
+    const usdc = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
+    const wrong = new Builder(new Account(wallet.publicKey(), "1"), { fee: "100", networkPassphrase: Networks.TESTNET })
+      .addOperation(Operation.payment({ destination: open.next_action.destination as string, asset: usdc, amount: "50" }))
+      .addMemo(Memo.id("1"))
+      .setTimeout(600)
+      .build();
+    wrong.sign(wallet);
+    const res = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/transactions`, headers: auth(), payload: { signed_xdr: wrong.toXDR() } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe("payment_mismatch");
+    expect(JSON.stringify(res.json().error.details)).toContain("memo is 1, expected 271828");
+  });
+});

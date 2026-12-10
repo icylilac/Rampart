@@ -11,6 +11,9 @@ import { Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
  * SEP-6 (/sep6) and SEP-12 (/sep12) are faked too, with KYC that can be
  * required, pending or denied, and Horizon answers for any account, so a
  * SEP-6 withdrawal can build its payment.
+ * SEP-31 (/sep31) is faked as a receiving anchor: /info with sender and
+ * receiver customer types, SEP-12 customers by type and memo whose status
+ * each test can set, POST /transactions and GET /transactions/:id.
  */
 
 const fixtures = join(__dirname, "fixtures", "testanchor");
@@ -53,6 +56,29 @@ export function fakeAnchor() {
     /** GET /sep6/transaction answers, by id; by default pending_user_transfer_start. */
     sep6Transaction: null as ((id: string) => Json) | null,
     withdrawAccount: Keypair.random().publicKey(),
+    /** SEP-31 /info. */
+    sep31Info: {
+      receive: {
+        USDC: {
+          enabled: true,
+          quotes_supported: true,
+          min_amount: 0.1,
+          max_amount: 1000,
+          sep12: { sender: { types: { "sep31-sender": { description: "Senders" } } }, receiver: { types: { "sep31-receiver": { description: "Receivers" } } } },
+        },
+      },
+    } as Json,
+    /** SEP-12 customers registered for SEP-31, keyed by type and memo. */
+    customers: new Map<string, { id: string; type: string; memo: string | null; status: string; fields: Json }>(),
+    /** What a SEP-31 customer's status becomes after a PUT /customer. */
+    sep31AfterPut: "ACCEPTED" as "ACCEPTED" | "PROCESSING" | "REJECTED",
+    /** Every SEP-31 POST /transactions body, in order. */
+    sep31Requests: [] as Json[],
+    /** POST /sep31/transactions answers; by default a payout to sep31Account with an id memo. */
+    sep31Create: null as ((body: Json) => { status: number; body: unknown }) | null,
+    /** GET /sep31/transactions/:id answers, by id; by default pending_sender. */
+    sep31Transaction: null as ((id: string) => Json) | null,
+    sep31Account: Keypair.random().publicKey(),
   };
 
   const toml = () =>
@@ -63,6 +89,7 @@ export function fakeAnchor() {
       `TRANSFER_SERVER_SEP0024 = "https://${ANCHOR_DOMAIN}/sep24"`,
       `TRANSFER_SERVER = "https://${ANCHOR_DOMAIN}/sep6"`,
       `KYC_SERVER = "https://${ANCHOR_DOMAIN}/sep12"`,
+      `DIRECT_PAYMENT_SERVER = "https://${ANCHOR_DOMAIN}/sep31"`,
       ...(state.quoteServer ? [`ANCHOR_QUOTE_SERVER = "https://${ANCHOR_DOMAIN}/sep38"`] : []),
     ].join("\n");
 
@@ -172,11 +199,62 @@ export function fakeAnchor() {
         const id = url.searchParams.get("id")!;
         return json(200, { transaction: state.sep6Transaction ? state.sep6Transaction(id) : { id, kind: "deposit", status: "pending_user_transfer_start" } });
       }
+      case "GET /sep12/customer": {
+        if (!authed) return json(403, { error: "authentication required" });
+        const type = url.searchParams.get("type") ?? "";
+        const id = url.searchParams.get("id");
+        const memo = url.searchParams.get("memo");
+        const known = id ? [...state.customers.values()].find((c) => c.id === id) : state.customers.get(`${type}|${memo ?? ""}`);
+        if (id && !known) return json(404, { error: "customer not found" });
+        if (known && known.status !== "NEEDS_INFO") return json(200, { id: known.id, status: known.status, ...(known.status === "REJECTED" ? { message: "Sanctions match" } : {}) });
+        return json(200, {
+          ...(known ? { id: known.id } : {}),
+          status: "NEEDS_INFO",
+          fields: {
+            first_name: { type: "string", description: "First name" },
+            last_name: { type: "string", description: "Last name" },
+            ...(type === "sep31-receiver" ? { bank_account_number: { type: "string", description: "Receiver's bank account" } } : {}),
+            email_address: { type: "string", description: "Email", optional: true },
+          },
+        });
+      }
       case "PUT /sep12/customer":
         if (!authed) return json(403, { error: "authentication required" });
         state.customerPuts.push(body);
+        if (typeof body.type === "string" && body.type.startsWith("sep31")) {
+          const key = `${body.type}|${(body.memo as string | undefined) ?? ""}`;
+          const id = (body.id as string | undefined) ?? state.customers.get(key)?.id ?? `customer-${state.customers.size + 1}`;
+          state.customers.set(key, { id, type: body.type, memo: (body.memo as string | undefined) ?? null, status: state.sep31AfterPut, fields: body });
+          return json(202, { id });
+        }
         state.kyc = state.kycAfterPut;
         return json(202, { id: "customer-1" });
+    }
+    switch (`${init?.method ?? "GET"} ${url.pathname}`) {
+      case "GET /sep31/info":
+        return json(200, state.sep31Info);
+      case "POST /sep31/transactions": {
+        if (!authed) return json(403, { error: "authentication required" });
+        state.sep31Requests.push(body);
+        if (state.sep31Create) {
+          const r = state.sep31Create(body);
+          return json(r.status, r.body);
+        }
+        const accepted = (id: unknown) => [...state.customers.values()].some((c) => c.id === id && c.status === "ACCEPTED");
+        if (!accepted(body.sender_id)) return json(400, { error: "customer_info_needed", type: "sep31-sender" });
+        if (!accepted(body.receiver_id)) return json(400, { error: "customer_info_needed", type: "sep31-receiver" });
+        return json(201, { id: `sep31-${state.sep31Requests.length}`, stellar_account_id: state.sep31Account, stellar_memo: "271828", stellar_memo_type: "id" });
+      }
+    }
+    const sep31Tx = /^\/sep31\/transactions\/([^/]+)$/.exec(url.pathname);
+    if ((init?.method ?? "GET") === "GET" && sep31Tx) {
+      if (!authed) return json(403, { error: "authentication required" });
+      const id = decodeURIComponent(sep31Tx[1]);
+      return json(200, {
+        transaction: state.sep31Transaction
+          ? state.sep31Transaction(id)
+          : { id, status: "pending_sender", amount_in: "50", stellar_account_id: state.sep31Account, stellar_memo: "271828", stellar_memo_type: "id" },
+      });
     }
     const read = /^\/sep38\/quote\/([^/]+)$/.exec(url.pathname);
     if ((init?.method ?? "GET") === "GET" && read) {

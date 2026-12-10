@@ -14,6 +14,7 @@ import { ApiError, badRequest, upstream } from "../lib/errors";
 import { fiatAssetId, parseAssetId, quoteDifferences, stellarAssetId, type NormalizedQuote, type QuotePair } from "../domain/quote";
 import { fromSep24 } from "../domain/status";
 import { fromSep38Price, fromSep38Quote, quotesPair, Sep38Client } from "./sep38";
+import { receiverMemo } from "./sep31";
 import { HorizonClient, type FetchLike } from "../stellar/horizon";
 import { networkPassphrase, resolveAsset, toSdkAsset, type AssetRef } from "../stellar/network";
 import type {
@@ -42,6 +43,23 @@ export type AnchorInfo = {
   kycServer?: string | null;
   /** SEP-31 direct payment server (DIRECT_PAYMENT_SERVER), for cross-border payouts. */
   sep31Server?: string | null;
+};
+
+/** What a SEP-31 session keeps between steps: who the parties are, and what the anchor opened. Never their KYC fields. */
+export type Sep31Meta = {
+  /** The receiver's currency as a SEP-38 asset (iso4217:BRL). */
+  destinationAsset: string;
+  /** The anchor's SEP-12 customer ids, once known. */
+  senderId: string | null;
+  receiverId: string | null;
+  /** The id memo the receiver is registered under (see receiverMemo). */
+  receiverMemo: string;
+  /** The SEP-12 types the anchor asked for, read from SEP-31 /info at sign-in. */
+  senderType?: string | null;
+  receiverType?: string | null;
+  /** The firm quote and amount the payout opens with, when one is bound. */
+  quoteId?: string | null;
+  amount?: string | null;
 };
 
 /** How an anchor ramp runs: SEP-24's interactive popup, SEP-6's API-only flow, or a SEP-31 payout to someone else. */
@@ -229,6 +247,10 @@ export class AnchorProvider implements RampProvider {
   async create(input: CreateInput): Promise<CreateResult> {
     if (!input.anchorDomain) throw badRequest("anchor_domain_required", "anchor_domain is required for the ANCHOR provider.");
     const flow: AnchorFlow = input.anchorFlow ?? "sep24";
+    if (flow === "sep31") {
+      if (input.direction !== "OFF") throw badRequest("sep31_requires_off", "A SEP-31 payout sends from the wallet: use direction OFF.");
+      if (!input.fiatCurrency) throw badRequest("fiat_currency_required", "fiat_currency is required for a SEP-31 payout: the currency the receiver gets.");
+    }
     const anchor = await this.discover(input.anchorDomain, flow);
 
     const url = new URL(anchor.webAuthEndpoint);
@@ -251,7 +273,21 @@ export class AnchorProvider implements RampProvider {
     return {
       status: "AWAITING_USER",
       providerStatus: "sep10_challenge",
-      metadata: { anchor, anchorFlow: flow, challengeHash: Buffer.from(challenge.tx.hash()).toString("hex") },
+      metadata: {
+        anchor,
+        anchorFlow: flow,
+        challengeHash: Buffer.from(challenge.tx.hash()).toString("hex"),
+        ...(flow === "sep31"
+          ? {
+              sep31: {
+                destinationAsset: fiatAssetId(input.fiatCurrency!.toUpperCase()),
+                senderId: input.senderId ?? null,
+                receiverId: input.receiverId ?? null,
+                receiverMemo: receiverMemo(input.sessionId),
+              } satisfies Sep31Meta,
+            }
+          : {}),
+      },
       nextAction: { type: "sign_sep10_challenge", xdr: transaction, network_passphrase: passphrase },
     };
   }

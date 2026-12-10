@@ -446,3 +446,25 @@ export type WebhookEvent = {
   livemode: boolean;
   data: { object: RampSession };
 };
+
+/** One asset an anchor pays out over SEP-31 (GET /v1/payouts/corridors). */
+export type PayoutCorridor = {
+  object: "payout_corridor";
+  anchor_domain: string;
+  asset: string;
+  enabled: boolean;
+  min_amount: number | null;
+  max_amount: number | null;
+  quotes_supported: boolean;
+  quotes_required: boolean;
+  sender_types: string[];
+  receiver_types: string[];
+  /** Null when the anchor publishes no SEP-38 quote server to say. */
+  fiat_currencies: string[] | null;
+};
+
+export type PayoutCorridorList = {
+  object: "list";
+  data: PayoutCorridor[];
+  errors: { anchor_domain: string; code: string; message: string }[];
+};

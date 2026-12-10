@@ -8,6 +8,7 @@ import {
   type List,
   type ListQuotesParams,
   type ListSessionsParams,
+  type PayoutCorridorList,
   type PreflightParams,
   type PreflightResult,
   type ProvidersResponse,
@@ -95,6 +96,17 @@ export class Rampart {
      */
     pairs: (params: { anchor_domain?: string } = {}): Promise<QuotePairList> =>
       request(this.opts, "GET", "v1/quotes/pairs", { query: params, retry: true }),
+  };
+
+  /** SEP-31 cross-border payouts. */
+  readonly payouts = {
+    /**
+     * What each allowed anchor pays out over SEP-31 (or just `anchor_domain`):
+     * assets, limits, whether quotes are taken, the KYC types for the sender
+     * and receiver, and the currencies the receiver can get.
+     */
+    corridors: (params: { anchor_domain?: string } = {}): Promise<PayoutCorridorList> =>
+      request(this.opts, "GET", "v1/payouts/corridors", { query: params, retry: true }),
   };
 
   /** Sponsored onboardings (testnet): see `@rampart/sdk/sponsor` for signing them. */

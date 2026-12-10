@@ -46,6 +46,22 @@ export type AnchorInfo = {
   sep31Server?: string | null;
 };
 
+/** One asset a receiving anchor pays out over SEP-31, as GET /v1/payouts/corridors lists it. */
+export type PayoutCorridor = {
+  anchor_domain: string;
+  asset: string;
+  enabled: boolean;
+  min_amount: number | null;
+  max_amount: number | null;
+  quotes_supported: boolean;
+  quotes_required: boolean;
+  /** SEP-12 customer types the anchor wants for each party; empty when it needs none. */
+  sender_types: string[];
+  receiver_types: string[];
+  /** Currencies the receiver can get, from the anchor's SEP-38 /info; null when it publishes no quote server. */
+  fiat_currencies: string[] | null;
+};
+
 /** What a SEP-31 session keeps between steps: who the parties are, and what the anchor opened. Never their KYC fields. */
 export type Sep31Meta = {
   /** The receiver's currency as a SEP-38 asset (iso4217:BRL). */
@@ -535,6 +551,37 @@ export class AnchorProvider implements RampProvider {
   }
 
   // ------------------------------------------------------------------ SEP-31
+
+  /**
+   * What this anchor pays out over SEP-31: each Stellar asset it receives,
+   * with its limits, whether it takes quotes, the customer types it wants
+   * for each party, and the currencies it pays out (from its SEP-38 /info,
+   * when it publishes a quote server; null when it doesn't say).
+   */
+  async payoutCorridors(domain: string): Promise<PayoutCorridor[]> {
+    const anchor = await this.discover(domain, "sep31");
+    const info = await this.sep31Clients(anchor).sep31.info();
+    let currencies: string[] | null = null;
+    if (anchor.quoteServer) {
+      const quoted = await new Sep38Client(anchor.quoteServer, this.fetchImpl).info().catch(() => null);
+      currencies = quoted ? quoted.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code) : null;
+    }
+    return Object.entries(info.receive ?? {}).map(([code, entry]) => {
+      const types = (t?: { types?: Record<string, unknown> }) => Object.keys(t?.types ?? {});
+      return {
+        anchor_domain: anchor.domain,
+        asset: code === "native" ? "XLM" : code,
+        enabled: entry.enabled !== false,
+        min_amount: entry.min_amount ?? null,
+        max_amount: entry.max_amount ?? null,
+        quotes_supported: entry.quotes_supported ?? false,
+        quotes_required: entry.quotes_required ?? false,
+        sender_types: types(entry.sep12?.sender),
+        receiver_types: types(entry.sep12?.receiver),
+        fiat_currencies: currencies,
+      };
+    });
+  }
 
   private sep31Clients(anchor: AnchorInfo): { sep31: Sep31Client; sep12: Sep12Client } {
     if (!anchor.sep31Server || !anchor.kycServer) {

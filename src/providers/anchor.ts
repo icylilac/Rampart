@@ -40,10 +40,12 @@ export type AnchorInfo = {
   sep6Server?: string | null;
   /** SEP-12 KYC server (KYC_SERVER), where SEP-6 customer information goes; SEP-12 falls back to the SEP-6 server without one. */
   kycServer?: string | null;
+  /** SEP-31 direct payment server (DIRECT_PAYMENT_SERVER), for cross-border payouts. */
+  sep31Server?: string | null;
 };
 
-/** How an anchor ramp runs: SEP-24's interactive popup, or SEP-6's API-only flow. */
-export type AnchorFlow = "sep24" | "sep6";
+/** How an anchor ramp runs: SEP-24's interactive popup, SEP-6's API-only flow, or a SEP-31 payout to someone else. */
+export type AnchorFlow = "sep24" | "sep6" | "sep31";
 
 type Sep24Transaction = {
   id: string;
@@ -59,7 +61,7 @@ type Sep24Transaction = {
   withdraw_memo_type?: "text" | "id" | "hash";
 };
 
-const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER"] as const;
+const TOML_KEYS = ["TRANSFER_SERVER_SEP0024", "TRANSFER_SERVER", "KYC_SERVER", "WEB_AUTH_ENDPOINT", "SIGNING_KEY", "ANCHOR_QUOTE_SERVER", "DIRECT_PAYMENT_SERVER"] as const;
 
 /** Reads top-level `KEY = "value"` pairs; enough for the SEP-1 keys used here. */
 export function parseStellarToml(toml: string): Partial<Record<(typeof TOML_KEYS)[number], string>> {
@@ -114,13 +116,16 @@ export class AnchorProvider implements RampProvider {
     if (!res.ok) throw upstream("anchor_toml_unavailable", `Could not load stellar.toml from ${normalized}.`);
     const toml = parseStellarToml(await res.text());
     if (!toml.WEB_AUTH_ENDPOINT || !toml.SIGNING_KEY) {
-      throw upstream(flow === "sep6" ? "anchor_not_sep6" : "anchor_not_sep24", `${normalized} does not publish a SEP-10 endpoint and signing key.`);
+      throw upstream(flow === "sep24" ? "anchor_not_sep24" : `anchor_not_${flow}`, `${normalized} does not publish a SEP-10 endpoint and signing key.`);
     }
     if (flow === "sep24" && !toml.TRANSFER_SERVER_SEP0024) {
       throw upstream("anchor_not_sep24", `${normalized} does not publish SEP-24 and SEP-10 endpoints.`);
     }
     if (flow === "sep6" && !toml.TRANSFER_SERVER) {
       throw upstream("anchor_not_sep6", `${normalized} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
+    }
+    if (flow === "sep31" && (!toml.DIRECT_PAYMENT_SERVER || !toml.KYC_SERVER)) {
+      throw upstream("anchor_not_sep31", `${normalized} does not publish a SEP-31 direct payment server and a SEP-12 KYC server (DIRECT_PAYMENT_SERVER, KYC_SERVER).`);
     }
     const trim = (v: string | undefined) => (v ? v.replace(/\/+$/, "") : null);
     return {
@@ -131,6 +136,7 @@ export class AnchorProvider implements RampProvider {
       quoteServer: trim(toml.ANCHOR_QUOTE_SERVER),
       sep6Server: trim(toml.TRANSFER_SERVER),
       kycServer: trim(toml.KYC_SERVER),
+      sep31Server: trim(toml.DIRECT_PAYMENT_SERVER),
     };
   }
 

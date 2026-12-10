@@ -1,6 +1,7 @@
 import type { Prisma, RampSession, SessionTransition } from "@prisma/client";
 import type { NextAction } from "../providers/types";
 import type { SandboxMeta } from "../providers/sandbox";
+import type { Sep31Meta } from "../providers/anchor";
 import { config } from "../config";
 import { receiptId } from "../stellar/receipts";
 
@@ -21,7 +22,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * Never includes provider secrets; the client secret only on creation.
  */
 export function serializeSession(s: RampSession, opts: { clientSecret?: string } = {}) {
-  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta; quote?: SessionQuoteSummary; anchorFlow?: "sep24" | "sep6" };
+  const meta = (s.metadata ?? {}) as { sandbox?: SandboxMeta; quote?: SessionQuoteSummary; anchorFlow?: "sep24" | "sep6" | "sep31"; sep31?: Sep31Meta };
   return {
     id: s.id,
     object: "ramp_session" as const,
@@ -38,6 +39,15 @@ export function serializeSession(s: RampSession, opts: { clientSecret?: string }
     external_reference: s.externalReference,
     anchor_domain: s.anchorDomain,
     anchor_flow: s.provider === "ANCHOR" ? (meta.anchorFlow ?? "sep24") : null,
+    // SEP-31: where the payout goes and the anchor's ids for its parties, to reuse on the next payout. No KYC fields.
+    payout: meta.sep31
+      ? {
+          destination_asset: meta.sep31.destinationAsset,
+          sender_id: meta.sep31.senderId,
+          receiver_id: meta.sep31.receiverId,
+          quote_id: meta.sep31.quoteId ?? null,
+        }
+      : null,
     next_action: (s.nextAction ?? { type: "none" }) as NextAction,
     stellar_tx_hash: s.stellarTxHash,
     onchain_verified: s.onchainVerified,

@@ -121,7 +121,7 @@ export class AnchorProvider implements RampProvider {
       directions: ["ON", "OFF"],
       assets: ["USDC"],
       fiat: [],
-      notes: `SEP-24 anchors: ${anchorDomains().join(", ")}. Fiat currencies and KYC depend on the anchor.`,
+      notes: `SEP-24, SEP-6 and SEP-31 anchors: ${anchorDomains().join(", ")}. Fiat currencies, payout countries and KYC depend on the anchor.`,
     };
   }
 

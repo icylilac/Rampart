@@ -310,3 +310,36 @@ describe("paying the anchor", () => {
     expect(JSON.stringify(res.json().error.details)).toContain("memo is 1, expected 271828");
   });
 });
+
+describe("GET /v1/payouts/corridors", () => {
+  it("lists what an anchor pays out: assets, limits, quotes, party types and currencies", async () => {
+    const res = await app.inject({ method: "GET", url: `/v1/payouts/corridors?anchor_domain=${ANCHOR_DOMAIN}`, headers: auth() });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { data: Record<string, unknown>[]; errors: unknown[] };
+    expect(body.errors).toEqual([]);
+    expect(body.data).toHaveLength(1);
+    expect(body.data[0]).toMatchObject({
+      object: "payout_corridor",
+      anchor_domain: ANCHOR_DOMAIN,
+      asset: "USDC",
+      enabled: true,
+      min_amount: 0.1,
+      max_amount: 1000,
+      quotes_supported: true,
+      sender_types: ["sep31-sender"],
+      receiver_types: ["sep31-receiver"],
+    });
+    expect(body.data[0]!.fiat_currencies).toContain("USD");
+  });
+
+  it("reports an anchor that isn't allowed as an error, not a failure", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/payouts/corridors?anchor_domain=evil.example", headers: auth() });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().errors).toEqual([expect.objectContaining({ anchor_domain: "evil.example", code: "anchor_not_allowed" })]);
+  });
+
+  it("needs an API key", async () => {
+    const res = await app.inject({ method: "GET", url: "/v1/payouts/corridors" });
+    expect(res.statusCode).toBe(401);
+  });
+});

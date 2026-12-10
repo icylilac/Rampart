@@ -3,7 +3,7 @@ import type { Provider } from "@prisma/client";
 import { StrKey } from "@stellar/stellar-sdk";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
-import { config } from "./config";
+import { anchorDomains, config } from "./config";
 import { ingestEvent } from "./engine/inbound";
 import { serializeSession, serializeTransition } from "./engine/serialize";
 import {
@@ -25,7 +25,8 @@ import { reconcileOnce } from "./engine/reconciler";
 import { listWalletReceipts } from "./engine/receipts";
 import { safeEqual } from "./lib/crypto";
 import { ApiError, badRequest } from "./lib/errors";
-import { allProviders, provider as providerFor, sandbox } from "./providers/registry";
+import { allProviders, anchorProvider, provider as providerFor, sandbox } from "./providers/registry";
+import type { PayoutCorridor } from "./providers/anchor";
 import { SCENARIO_DESCRIPTIONS, SCENARIOS } from "./providers/sandbox";
 import { WebhookSignatureError } from "./providers/types";
 import { HorizonClient } from "./stellar/horizon";
@@ -136,6 +137,7 @@ const quotesQuery = z
   .strict();
 
 const quotePairsQuery = z.object({ anchor_domain: z.string().trim().min(1).optional() }).strict();
+const corridorsQuery = quotePairsQuery;
 
 /** The quote exactly as GET /v1/quotes returned it; its signature decides whether it was altered. */
 const selectQuoteBody = z
@@ -457,6 +459,24 @@ export function buildServer(): FastifyInstance {
       const caller = await requireApiKey(request);
       const q = quotePairsQuery.parse(request.query);
       const { data, errors } = await listQuotePairs(caller, { anchorDomain: q.anchor_domain });
+      return { object: "list", data, errors };
+    });
+
+    // SEP-31: what each allowed anchor pays out, so a project can offer only payouts that will open.
+    app.get("/v1/payouts/corridors", async (request) => {
+      await requireApiKey(request);
+      const q = corridorsQuery.parse(request.query);
+      const domains = q.anchor_domain ? [q.anchor_domain.trim().toLowerCase()] : anchorDomains();
+      const data: (PayoutCorridor & { object: "payout_corridor" })[] = [];
+      const errors: { anchor_domain: string; code: string; message: string }[] = [];
+      for (const domain of domains) {
+        try {
+          data.push(...(await anchorProvider().payoutCorridors(domain)).map((c) => ({ object: "payout_corridor" as const, ...c })));
+        } catch (e) {
+          if (!(e instanceof ApiError)) throw e;
+          errors.push({ anchor_domain: domain, code: e.code, message: e.message });
+        }
+      }
       return { object: "list", data, errors };
     });
 

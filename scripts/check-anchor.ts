@@ -43,7 +43,10 @@ async function main() {
   // SEP-31: cross-border payouts, with limits and the KYC each party needs.
   if (anchor.sep31Server && anchor.kycServer) {
     console.log(`SEP-31 server:   ${anchor.sep31Server}`);
-    for (const c of await provider.payoutCorridors(anchor.domain)) {
+    const corridors = await provider.payoutCorridors(anchor.domain);
+    // testanchor.stellar.org answers {"receive":{}} without a SEP-10 token, so an empty list isn't proof of none.
+    if (!corridors.length) console.log("  payout         none listed publicly (an anchor may list them only to signed-in senders)");
+    for (const c of corridors) {
       const limits = c.min_amount !== null || c.max_amount !== null ? ` ${c.min_amount ?? 0}–${c.max_amount ?? "∞"}` : "";
       const kyc = `sender ${c.sender_types.join("/") || "none"}, receiver ${c.receiver_types.join("/") || "none"}`;
       console.log(`  payout         ${c.asset}${limits}${c.enabled ? "" : " (off)"}: ${kyc}${c.quotes_supported ? ", quotes" : ""}${c.fiat_currencies ? ` → ${c.fiat_currencies.join(", ")}` : ""}`);

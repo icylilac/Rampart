@@ -11,6 +11,9 @@
 import { type OnchainReceipt, assetLabel, detectQuery, receiptNetwork } from "../src/stellar/receipt-codec";
 import { type FoundReceipt, ReceiptReader } from "../src/stellar/receipt-reader";
 
+/** The site's public receipt page covers Rampart's testnet contract (site/src/lib/network.ts). */
+const PAGE_CONTRACT = "CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT";
+
 const USAGE = "Usage: pnpm run receipt:check <contract C...> <session id | tx hash | receipt id | wallet G...> [TESTNET|PUBLIC]";
 
 async function main() {
@@ -58,6 +61,7 @@ async function print(reader: ReceiptReader, f: FoundReceipt): Promise<boolean> {
   console.log(`Amount:       ${r.amount} ${asset.code ?? "of asset contract"}${asset.code ? "" : ` ${r.asset}`}`);
   console.log(`Delivery tx:  ${r.txHash}`);
   console.log(`Recorded:     ${r.recordedAt.toISOString()} by ${r.attester}${f.recordTxHash ? ` in tx ${f.recordTxHash}` : ""}`);
+  if (f.contractId === PAGE_CONTRACT && reader.network.name === "TESTNET") console.log(`Public page:  https://rampartpay.xyz/r/${f.receiptId}`);
 
   const tx = await reader.horizonTx(r.txHash);
   const ok = tx.found && tx.successful;

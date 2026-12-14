@@ -908,6 +908,28 @@ newest first, with only what the chain already shows or what points at it:
 No session ids, projects, references or fiat amounts. With receipts turned off
 it returns an empty list and `contract_id: null`.
 
+
+### Public receipt page
+
+`/r/<id>` checks one receipt for anyone, signed in or not. `<id>` is a receipt
+id, session id or delivery transaction hash. As in the explorer, the browser
+reads the contract and Horizon itself. The page then gives one result:
+
+| Result | When |
+|---|---|
+| `verified` | the contract has the receipt; its delivery exists, succeeded and moved the receipt's asset and amount to (on-ramp) or from (off-ramp) its wallet; a recorded refund transaction succeeded |
+| `mismatched` | the contract has the receipt but one of those checks failed, or it differs from `?wallet=`, `?amount=` or `?asset=` on the link |
+| `not_found` | the contract has no receipt for the id |
+| `temporarily_unavailable` | Soroban RPC or Horizon couldn't be read; nothing was decided |
+
+It lists every check and links the contract, wallet, delivery and refund on
+Stellar Expert. The verdict is
+[`src/stellar/receipt-verify.ts`](../src/stellar/receipt-verify.ts), on top of the
+same reads as the explorer and `receipt:check`; `@rampart/sdk/receipts` ships a
+copy (synced by `packages/sdk/scripts/sync-receipts.mjs`, and a test fails if
+they drift). The dashboard links each session's receipt here with its wallet,
+amount and asset. Guide: [Verifying a receipt](verify-receipts.md).
+
 ## Data model
 
 Defined in [`prisma/schema.prisma`](../prisma/schema.prisma).

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { GITHUB } from "../content";
 import { api, ApiError, setToken, type ApiKey, type Project, type RampSession, type User } from "../lib/api";
-import { receiptsPath } from "../lib/network";
+import { receiptPath } from "../lib/network";
 import { Link, navigate } from "../lib/router";
 import { shortAddress } from "../lib/wallet";
 import { Icon } from "./Icon";
@@ -518,7 +518,11 @@ function Ramps({ project }: { project: Project }) {
                     </span>
                     {s.failure_reason && <span className="ramp-fail">{s.failure_reason}</span>}
                     {s.receipt && (
-                      <Link className="ramp-receipt" to={receiptsPath(s.id)} title="Read this ramp's receipt from the contract">
+                      <Link
+                        className="ramp-receipt"
+                        to={receiptPath(s.receipt.receipt_id, { wallet: s.wallet_address, amount: s.crypto_amount ?? undefined, asset: s.asset.code })}
+                        title="Check this ramp's receipt against the contract and Stellar, holding it to what this dashboard shows"
+                      >
                         {s.receipt.status === "REFUNDED" ? "Receipt (refunded)" : "On-chain receipt"} <Icon name="arrow" />
                       </Link>
                     )}

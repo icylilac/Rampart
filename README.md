@@ -104,6 +104,15 @@ be trusted either. (A contract can't list a wallet's receipts by itself, so
 wallet searches gather leads from the contract's recent events and Rampart's
 `GET /v1/receipts`, then keep only what the contract confirms.)
 
+**Verify one:** `https://rampartpay.xyz/r/<id>` answers **verified**,
+**mismatched**, **not found** or **temporarily unavailable** for a receipt id,
+session id or delivery transaction, for anyone, signed in or not. Besides
+reading the contract, it checks that the delivery moved the receipt's asset and
+amount to the wallet, and links each record on Stellar Expert. Try the
+[known testnet receipt](https://rampartpay.xyz/r/21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0).
+In code, `verifyReceipt` from `@rampart/sdk/receipts` gives the same answer. See
+[Verifying a receipt](docs/verify-receipts.md).
+
 **Or from a terminal:** no key or account needed.
 
 ```sh
@@ -113,7 +122,7 @@ pnpm run receipt:check CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT 
 This reads the receipt from the contract and confirms its transaction on Horizon.
 Sessions and webhooks also carry the receipt (`contract_id`, `receipt_id`,
 `tx_hash`), so your app can link straight to it, for example to
-`https://rampartpay.xyz/receipts?q=<session id>`.
+`https://rampartpay.xyz/r/<receipt id>`.
 
 ## Quick start
 

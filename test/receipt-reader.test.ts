@@ -203,3 +203,26 @@ describe("ReceiptReader", () => {
     expect(nativeToScVal(Buffer.from(RECEIPT_ID, "hex")).toXDR("base64")).toBe(arg.toXDR("base64"));
   });
 });
+
+describe("ReceiptReader.horizonOperations", () => {
+  const withHorizon = (status: number, body: unknown = {}) => {
+    const urls: string[] = [];
+    const fetch: FetchLike = async (url) => {
+      urls.push(url);
+      return json(status, body);
+    };
+    return { reader: new ReceiptReader({ network: receiptNetwork("TESTNET"), contractId: CONTRACT, fetch }), urls };
+  };
+
+  it("lists a transaction's operations in one page", async () => {
+    const { reader: r, urls } = withHorizon(200, fixture("horizon-delivery-ops.json"));
+    const ops = await r.horizonOperations(DELIVERY_TX);
+    expect(urls).toEqual([`https://horizon-testnet.stellar.org/transactions/${DELIVERY_TX}/operations?limit=200`]);
+    expect(ops).toEqual([expect.objectContaining({ type: "payment", to: WALLET, amount: "25.5000000", asset_type: "native" })]);
+  });
+
+  it("is null for a transaction Horizon doesn't know, and a read error when Horizon fails", async () => {
+    expect(await withHorizon(404).reader.horizonOperations(DELIVERY_TX)).toBeNull();
+    await expect(withHorizon(503).reader.horizonOperations(DELIVERY_TX)).rejects.toThrow("Horizon: returned HTTP 503");
+  });
+});

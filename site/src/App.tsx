@@ -8,13 +8,14 @@ import { RampVisual } from "./components/RampVisual";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
 import { getToken } from "./lib/api";
-import { NETWORK_NAME, receiptsPath } from "./lib/network";
+import { NETWORK_NAME, receiptPath, receiptsPath } from "./lib/network";
 import { Link, navigate, safeNext, useLocation } from "./lib/router";
 
 const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
 
 // The explorer brings the Stellar SDK; only its own page loads it.
 const ReceiptsPage = lazy(() => import("./components/Receipts").then((m) => ({ default: m.ReceiptsPage })));
+const ReceiptVerifyPage = lazy(() => import("./components/ReceiptVerify").then((m) => ({ default: m.ReceiptVerifyPage })));
 const NAV = [
   ["Reliability", "#problems"],
   ["Lifecycle", "#how"],
@@ -43,7 +44,7 @@ const TITLES: Record<string, string> = {
   "/receipts": "Receipts explorer · Rampart",
 };
 
-/** Routes: the landing page, sign-in, sign-up, the dashboard and the receipts explorer. */
+/** Routes: the landing page, sign-in, sign-up, the dashboard, the receipts explorer and the public receipt page. */
 export function App() {
   const { path, search } = useLocation();
   const signedIn = Boolean(getToken());
@@ -60,7 +61,7 @@ export function App() {
     if (redirect) navigate(redirect, { replace: true });
   }, [redirect]);
   useEffect(() => {
-    document.title = TITLES[path] ?? "Rampart: fiat ramps for Stellar, verified on-chain";
+    document.title = TITLES[path] ?? (path.startsWith("/r/") ? "Receipt check · Rampart" : "Rampart: fiat ramps for Stellar, verified on-chain");
   }, [path]);
 
   if (redirect) return null;
@@ -71,6 +72,13 @@ export function App() {
   if (path === "/auth/reset") return <ResetPasswordPage />;
   if (path === "/dashboard") return <DashboardPage />;
   if (path === "/account") return <AccountPage />;
+  // Public: anyone can check a receipt, signed in or not.
+  if (path.startsWith("/r/") && path.length > 3)
+    return (
+      <Suspense fallback={<div className="page muted">Loading the receipt check…</div>}>
+        <ReceiptVerifyPage />
+      </Suspense>
+    );
   if (path === "/receipts")
     return (
       <Suspense fallback={<div className="page muted">Loading the receipts explorer…</div>}>
@@ -262,8 +270,8 @@ function Home({ signedIn }: { signedIn: boolean }) {
                   <dt>Ledger</dt>
                   <dd>5275234</dd>
                 </dl>
-                <Link className="receipt-foot" to={receiptsPath(EXAMPLE_RECEIPT_SESSION)}>
-                  Open this receipt in the explorer <Icon name="arrow" />
+                <Link className="receipt-foot" to={receiptPath(EXAMPLE_RECEIPT_SESSION)}>
+                  Verify this receipt on Stellar <Icon name="arrow" />
                 </Link>
                 <a className="receipt-foot receipt-foot-sub" href={CONTRACT_URL} target="_blank" rel="noreferrer">
                   {CONTRACT.slice(0, 8)}…{CONTRACT.slice(-6)} on stellar.expert

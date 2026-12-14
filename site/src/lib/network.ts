@@ -16,3 +16,15 @@ export const CONTRACT_URL = `https://stellar.expert/explorer/${NETWORK_NAME === 
 
 /** The explorer's address for a search, e.g. /receipts?q=44a12070-... */
 export const receiptsPath = (q?: string) => (q ? `/receipts?q=${encodeURIComponent(q)}` : "/receipts");
+
+/**
+ * The public page for one receipt, e.g. /r/21f8bf4d…: a receipt id, session id
+ * or delivery transaction hash. `expected` adds what you were told about it
+ * (wallet, amount, asset), which the page holds against the contract.
+ */
+export function receiptPath(id: string, expected: { wallet?: string; amount?: string; asset?: string } = {}): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(expected)) if (v) q.set(k, v);
+  const query = q.toString();
+  return `/r/${encodeURIComponent(id)}${query ? `?${query}` : ""}`;
+}

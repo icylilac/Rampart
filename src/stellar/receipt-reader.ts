@@ -55,6 +55,31 @@ export type HorizonCheck =
   | { found: false }
   | { found: true; successful: boolean; ledger: number; createdAt: Date; sourceAccount: string };
 
+/** The fields of a Horizon operation that say what it moved, from whom, to whom. */
+export type HorizonOp = {
+  type: string;
+  source_account?: string;
+  from?: string;
+  to?: string;
+  amount?: string;
+  asset_type?: string;
+  asset_code?: string;
+  asset_issuer?: string;
+  /** create_claimable_balance: "native" or "CODE:ISSUER". */
+  asset?: string;
+  claimants?: { destination: string }[];
+  /** invoke_host_function: what a contract call moved (Stellar Asset Contract transfers). */
+  asset_balance_changes?: {
+    type: string;
+    from?: string;
+    to?: string;
+    amount: string;
+    asset_type: string;
+    asset_code?: string;
+    asset_issuer?: string;
+  }[];
+};
+
 /** Where a lead to a receipt came from. Only the contract itself is trusted; these just say where to look. */
 export type SourceName = "rpc" | "stellar.expert" | "rampart";
 
@@ -410,5 +435,24 @@ export class ReceiptReader {
     if (!res.ok) throw new ReceiptReadError("Horizon", `returned HTTP ${res.status}`);
     const tx = (await res.json()) as { successful: boolean; ledger: number; created_at: string; source_account: string };
     return { found: true, successful: tx.successful, ledger: tx.ledger, createdAt: new Date(tx.created_at), sourceAccount: tx.source_account };
+  }
+
+  /**
+   * A transaction's operations, as Horizon lists them: what it moved, from
+   * whom and to whom. A Stellar transaction has at most 100, so one page of
+   * 200 holds them all. Null when Horizon doesn't know the transaction.
+   */
+  async horizonOperations(txHash: string): Promise<HorizonOp[] | null> {
+    const url = `${this.network.horizonUrl}/transactions/${txHash}/operations?limit=200`;
+    let res;
+    try {
+      res = await this.fetch(url);
+    } catch (e) {
+      throw new ReceiptReadError("Horizon", `can't reach ${this.network.horizonUrl} (${(e as Error).message})`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ReceiptReadError("Horizon", `returned HTTP ${res.status}`);
+    const body = (await res.json()) as { _embedded?: { records?: HorizonOp[] } };
+    return body._embedded?.records ?? [];
   }
 }

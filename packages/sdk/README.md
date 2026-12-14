@@ -2,16 +2,17 @@
 
 SDK for [Rampart](../../README.md): non-custodial on/off-ramps for Stellar.
 
-It has two parts:
+Its main parts:
 
 | Import | Runs on | Authenticates with | Use it to |
 |---|---|---|---|
 | `@rampart/sdk` | Your server | Project API key (`rk_live_…` / `rk_test_…`) | Create and read sessions, pre-flight wallets, verify webhooks, drive the sandbox |
 | `@rampart/sdk/browser` | The browser | The session's `client_secret` (`rcs_…`) | Follow one session and do each `next_action`: open the provider page, mount Stripe's widget, have the wallet sign |
+| `@rampart/sdk/receipts` | Server or browser | Nothing | Verify a receipt against the contract and Stellar: verified, mismatched, not found or temporarily unavailable ([below](#verifying-a-receipt)) |
 
 Your API key never reaches the browser. The client secret only opens its own session.
 
-No runtime dependencies. Node 18+ on the server; any modern browser.
+No runtime dependencies (`/receipts` and `/sponsor` need the `@stellar/stellar-sdk` peer). Node 18+ on the server; any modern browser.
 
 ## Server
 
@@ -62,6 +63,35 @@ app.post("/hooks/ramp", express.raw({ type: "application/json" }), (req, res) =>
 ```
 
 Treat a session as delivered only when `onchain_verified` is `true`: Rampart checks the delivery on Stellar instead of trusting the provider's "completed".
+
+### Verifying a receipt
+
+Each live delivery gets a receipt in Rampart's on-chain receipts contract
+(`session.receipt`). `@rampart/sdk/receipts` checks one without trusting
+Rampart: it reads the receipt from the contract over Soroban RPC and the
+delivery from Horizon, with no API key. It needs `@stellar/stellar-sdk` 17 and
+runs in Node 18+ or a browser.
+
+```ts
+import { verifyReceipt, receiptPageUrl } from "@rampart/sdk/receipts";
+
+const result = await verifyReceipt(session.receipt.receipt_id, {
+  contractId: session.receipt.contract_id,
+  // Optional: what you showed the user; any difference is a mismatch.
+  expected: { wallet: session.wallet_address, amount: session.crypto_amount ?? undefined },
+});
+
+result.status;                // "verified" | "mismatched" | "not_found" | "temporarily_unavailable"
+result.reason;                // one sentence: why
+result.checks;                // [{ id, ok, label, detail }, ...]
+result.links.deliveryTx;      // the delivery on Stellar Expert
+receiptPageUrl(result.id);    // https://rampartpay.xyz/r/<id>: the same check, for anyone
+```
+
+An RPC or Horizon outage returns `temporarily_unavailable` instead of throwing.
+It also accepts a session id or a delivery transaction hash. Options: `network`
+(`TESTNET` by default), `rpcUrl`, `horizonUrl`, `fetch`. See
+[Verifying a receipt](../../docs/verify-receipts.md).
 
 ### Sponsored onboarding (testnet)
 

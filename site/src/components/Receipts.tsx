@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { assetLabel, detectQuery, formatAmount, shorten, type ReceiptQuery } from "@receipts/receipt-codec";
 import type { FoundReceipt, HorizonCheck as HorizonResult, LookupResult, SourceName, WalletReceipts } from "@receipts/receipt-reader";
 import { GITHUB } from "../content";
-import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptsPath } from "../lib/receipts";
+import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptPath, receiptsPath } from "../lib/receipts";
 import { Link, navigate, useLocation } from "../lib/router";
 import { Icon } from "./Icon";
 
@@ -272,6 +272,9 @@ function ReceiptCard({ found }: { found: FoundReceipt }) {
         <span className="rx-amount">
           {formatAmount(r.amount)} {asset.code ?? "units"}
         </span>
+        <Link className="rx-verify" to={receiptPath(found.receiptId)} title="Check this receipt against its delivery on Stellar, on a page anyone can open">
+          Verify <Icon name="arrow" />
+        </Link>
       </header>
       <dl className="rx-rows">
         <Row label="Provider">{r.provider}</Row>
@@ -354,7 +357,7 @@ function HorizonCheck({ txHash }: { txHash: string }) {
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+export function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
       <dt>{label}</dt>
@@ -364,7 +367,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** A hash or address, linked to stellar.expert when it has a page there, with a button to copy it whole. */
-function Id({ value, href, short }: { value: string; href?: string; short?: boolean }) {
+export function Id({ value, href, short }: { value: string; href?: string; short?: boolean }) {
   const text = short ? shorten(value, 8, 6) : value;
   return (
     <span className="rx-id">

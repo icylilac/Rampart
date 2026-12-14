@@ -816,6 +816,12 @@ sequenceDiagram
   `pnpm run receipt:check <contract> <session id | tx hash | receipt id | wallet>`,
   read the receipt straight from the contract and confirm its transaction on
   Horizon. Neither needs a key or an account.
+- **Verifying one:** the public receipt page at
+  [`/r/<id>`](https://rampartpay.xyz/r/21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0)
+  and `verifyReceipt` from `@rampart/sdk/receipts` answer **verified**,
+  **mismatched**, **not found** or **temporarily unavailable**: they also check
+  that the delivery moved the receipt's asset and amount to (or from) its
+  wallet. See [Verifying a receipt](verify-receipts.md).
 
 Turn it on with `RECEIPTS_CONTRACT_ID` and `RECEIPTS_ATTESTER_SECRET`; it's off
 when they're unset. Testnet deployment: [`CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT`](https://stellar.expert/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT).
@@ -829,6 +835,7 @@ Direction:    ON via STRIPE
 Amount:       25.5 XLM
 Delivery tx:  6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975
 Recorded:     2026-10-19T08:49:32.000Z by GACZV7NOIP7KGN3QPAVC3NOTML6K4T7QKUCNY4QQOAVEXZDYCMJUDOBY
+Public page:  https://rampartpay.xyz/r/21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0
 ✓ Delivery transaction succeeded in ledger 5275234 at 2026-10-19T08:49:17.000Z.
 ```
 
@@ -901,6 +908,27 @@ newest first, with only what the chain already shows or what points at it:
 
 No session ids, projects, references or fiat amounts. With receipts turned off
 it returns an empty list and `contract_id: null`.
+
+### Public receipt page
+
+`/r/<id>` checks one receipt for anyone, signed in or not. `<id>` is a receipt
+id, session id or delivery transaction hash. As in the explorer, the browser
+reads the contract and Horizon itself. The page then gives one result:
+
+| Result | When |
+|---|---|
+| `verified` | the contract has the receipt; its delivery exists, succeeded and moved the receipt's asset and amount to (on-ramp) or from (off-ramp) its wallet; a recorded refund transaction succeeded |
+| `mismatched` | the contract has the receipt but one of those checks failed, or it differs from `?wallet=`, `?amount=` or `?asset=` on the link |
+| `not_found` | the contract has no receipt for the id |
+| `temporarily_unavailable` | Soroban RPC or Horizon couldn't be read; nothing was decided |
+
+It lists every check and links the contract, wallet, delivery and refund on
+Stellar Expert. The verdict is
+[`src/stellar/receipt-verify.ts`](../src/stellar/receipt-verify.ts), on top of the
+same reads as the explorer and `receipt:check`; `@rampart/sdk/receipts` ships a
+copy (synced by `packages/sdk/scripts/sync-receipts.mjs`, and a test fails if
+they drift). The dashboard links each session's receipt here with its wallet,
+amount and asset. Guide: [Verifying a receipt](verify-receipts.md).
 
 ## Data model
 

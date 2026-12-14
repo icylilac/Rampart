@@ -19,6 +19,8 @@
     "preflight": "tsx scripts/preflight.ts",
     "anchor:check": "tsx scripts/check-anchor.ts",
     "receipt:check": "tsx scripts/check-receipt.ts",
+    "receipt:sync": "node packages/sdk/scripts/sync-receipts.mjs",
+    "receipt:sync:check": "node packages/sdk/scripts/sync-receipts.mjs --check",
     "postinstall": "prisma generate",
     "vercel-build": "sh scripts/vercel-build.sh",
     "worker": "node dist/worker.js",

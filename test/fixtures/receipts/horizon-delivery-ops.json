@@ -1,0 +1,19 @@
+{
+  "_note": "Horizon's GET /transactions/:hash/operations for the known testnet delivery, trimmed to the fields the verifier reads",
+  "_embedded": {
+    "records": [
+      {
+        "id": "22656957508755457",
+        "transaction_successful": true,
+        "source_account": "GBSRRF6TG3DV6QVUOEUEQ2AY73QYLAU62EACO2Y3VUL5ZTU4WBKFLIRV",
+        "type": "payment",
+        "created_at": "2026-10-19T08:49:17Z",
+        "transaction_hash": "6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975",
+        "asset_type": "native",
+        "from": "GBSRRF6TG3DV6QVUOEUEQ2AY73QYLAU62EACO2Y3VUL5ZTU4WBKFLIRV",
+        "to": "GDMKEHJKZSDTINH5DUYMULJIFRECVA7CJYWXGHWFTP2KYOKTL23TSPYG",
+        "amount": "25.5000000"
+      }
+    ]
+  }
+}

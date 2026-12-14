@@ -159,6 +159,12 @@ function Checks({ result }: { result: ReceiptVerification }) {
   return (
     <section className="box section">
       <h2 className="rx-h2">What was checked</h2>
+      {result.checks.some((c) => c.id.startsWith("expected_")) && (
+        <p className="muted">
+          This link also carried what you were shown elsewhere (in Rampart's dashboard, for example); those values are held against the contract
+          too.
+        </p>
+      )}
       <ol className="rv-checks">
         {result.checks.map((c) => (
           <li key={c.id} className={c.ok === true ? "ok" : c.ok === false ? "bad" : "warn"}>

@@ -8,7 +8,7 @@ import { RampVisual } from "./components/RampVisual";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
 import { getToken } from "./lib/api";
-import { NETWORK_NAME, receiptsPath } from "./lib/network";
+import { NETWORK_NAME, receiptPath, receiptsPath } from "./lib/network";
 import { Link, navigate, safeNext, useLocation } from "./lib/router";
 
 const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
@@ -270,8 +270,8 @@ function Home({ signedIn }: { signedIn: boolean }) {
                   <dt>Ledger</dt>
                   <dd>5275234</dd>
                 </dl>
-                <Link className="receipt-foot" to={receiptsPath(EXAMPLE_RECEIPT_SESSION)}>
-                  Open this receipt in the explorer <Icon name="arrow" />
+                <Link className="receipt-foot" to={receiptPath(EXAMPLE_RECEIPT_SESSION)}>
+                  Verify this receipt on Stellar <Icon name="arrow" />
                 </Link>
                 <a className="receipt-foot receipt-foot-sub" href={CONTRACT_URL} target="_blank" rel="noreferrer">
                   {CONTRACT.slice(0, 8)}…{CONTRACT.slice(-6)} on stellar.expert

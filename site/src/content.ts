@@ -2,7 +2,7 @@ export { CONTRACT, CONTRACT_URL } from "./lib/network";
 
 export const GITHUB = "https://github.com/icylilac/Rampart";
 
-/** The testnet receipt the landing page shows; the explorer opens it from there. */
+/** The testnet receipt the landing page shows; its public page (/r/<id>) verifies it. */
 export const EXAMPLE_RECEIPT_SESSION = "44a12070-a5d7-4fa3-9a10-af8dc923c1fc";
 
 /** The hero's session log: one on-ramp, start to finish, including a lost webhook. */

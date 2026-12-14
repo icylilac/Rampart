@@ -215,3 +215,26 @@ describe("verifyReceipt: mismatched", () => {
     expect(v.checks.filter((c) => c.ok === false).map((c) => c.id)).toEqual(["expected_asset", "expected_direction", "expected_status"]);
   });
 });
+
+describe("verifyReceipt: refunds", () => {
+  it("verifies a refunded receipt whose refund transaction succeeded, and links it", async () => {
+    const v = await verifyReceipt(check({ receipt: { status: refunded(REFUND_TX) } }).reader, RECEIPT_ID);
+    expect(v.status).toBe("verified");
+    expect(v.reason).toBe("The contract's receipt matches the delivery on Stellar. It was later marked refunded.");
+    expect(v.checks.find((c) => c.id === "refund_tx")).toMatchObject({ ok: true, detail: "Succeeded in ledger 5300000." });
+    expect(v.links.refundTx).toBe(`https://stellar.expert/explorer/testnet/tx/${REFUND_TX}`);
+  });
+
+  it("reports a refund transaction Horizon doesn't know", async () => {
+    const v = await verifyReceipt(check({ receipt: { status: refunded(REFUND_TX) }, refundTx: "missing" }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.checks.find((c) => c.id === "refund_tx")?.ok).toBe(false);
+  });
+
+  it("has nothing to check for a refund recorded without a transaction", async () => {
+    const v = await verifyReceipt(check({ receipt: { status: refunded(null) } }).reader, RECEIPT_ID);
+    expect(v.status).toBe("verified");
+    expect(v.receipt?.status).toBe("REFUNDED");
+    expect(v.checks.some((c) => c.id === "refund_tx")).toBe(false);
+  });
+});

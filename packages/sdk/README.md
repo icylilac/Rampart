@@ -2,16 +2,17 @@
 
 SDK for [Rampart](../../README.md): non-custodial on/off-ramps for Stellar.
 
-It has two parts:
+Its main parts:
 
 | Import | Runs on | Authenticates with | Use it to |
 |---|---|---|---|
 | `@rampart/sdk` | Your server | Project API key (`rk_live_…` / `rk_test_…`) | Create and read sessions, pre-flight wallets, verify webhooks, drive the sandbox |
 | `@rampart/sdk/browser` | The browser | The session's `client_secret` (`rcs_…`) | Follow one session and do each `next_action`: open the provider page, mount Stripe's widget, have the wallet sign |
+| `@rampart/sdk/receipts` | Server or browser | Nothing | Verify a receipt against the contract and Stellar: verified, mismatched, not found or temporarily unavailable ([below](#verifying-a-receipt)) |
 
 Your API key never reaches the browser. The client secret only opens its own session.
 
-No runtime dependencies. Node 18+ on the server; any modern browser.
+No runtime dependencies (`/receipts` and `/sponsor` need the `@stellar/stellar-sdk` peer). Node 18+ on the server; any modern browser.
 
 ## Server
 

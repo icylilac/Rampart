@@ -908,7 +908,6 @@ newest first, with only what the chain already shows or what points at it:
 No session ids, projects, references or fiat amounts. With receipts turned off
 it returns an empty list and `contract_id: null`.
 
-
 ### Public receipt page
 
 `/r/<id>` checks one receipt for anyone, signed in or not. `<id>` is a receipt

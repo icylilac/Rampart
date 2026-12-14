@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { assetLabel, detectQuery, formatAmount, shorten, type ReceiptQuery } from "@receipts/receipt-codec";
 import type { FoundReceipt, HorizonCheck as HorizonResult, LookupResult, SourceName, WalletReceipts } from "@receipts/receipt-reader";
 import { GITHUB } from "../content";
-import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptsPath } from "../lib/receipts";
+import { CONTRACT, CONTRACT_URL, NETWORK, expert, newReader, receiptPath, receiptsPath } from "../lib/receipts";
 import { Link, navigate, useLocation } from "../lib/router";
 import { Icon } from "./Icon";
 
@@ -272,6 +272,9 @@ function ReceiptCard({ found }: { found: FoundReceipt }) {
         <span className="rx-amount">
           {formatAmount(r.amount)} {asset.code ?? "units"}
         </span>
+        <Link className="rx-verify" to={receiptPath(found.receiptId)} title="Check this receipt against its delivery on Stellar, on a page anyone can open">
+          Verify <Icon name="arrow" />
+        </Link>
       </header>
       <dl className="rx-rows">
         <Row label="Provider">{r.provider}</Row>

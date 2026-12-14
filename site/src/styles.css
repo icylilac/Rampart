@@ -355,6 +355,8 @@ a.dash-who:hover { color: var(--ink); text-decoration: underline; text-underline
 .rx-badge.delivered { color: var(--teal-deep); border-color: var(--teal); background: #F0FDFA; }
 .rx-badge.refunded { color: #9A6700; border-color: #E8C77A; background: #FFF8E6; }
 .rx-amount { margin-left: auto; font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
+.rx-verify { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font: 500 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--teal-deep); border: 1px solid var(--teal); }
+.rx-verify .icon { width: 12px; height: 12px; }
 .rx-rows { display: grid; margin: 0; }
 .rx-rows > div { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: baseline; padding: 10px 20px; border-top: 1px solid var(--line); font-size: 14px; }
 .rx-rows > div:first-child { border-top: 0; }

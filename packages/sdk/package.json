@@ -1,7 +1,7 @@
 {
   "name": "@rampart/sdk",
   "version": "0.1.0",
-  "description": "SDK for Rampart: non-custodial Stellar on/off-ramps. Server client, webhook verification and a browser runner for next_action.",
+  "description": "SDK for Rampart: non-custodial Stellar on/off-ramps. Server client, webhook verification, a browser runner for next_action and on-chain receipt verification.",
   "license": "MIT",
   "sideEffects": false,
   "files": [
@@ -37,9 +37,10 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "node scripts/clean.mjs && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && tsc -p tsconfig.types.json && node scripts/package-types.mjs",
+    "build": "node scripts/clean.mjs && node scripts/sync-receipts.mjs && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && tsc -p tsconfig.types.json && node scripts/package-types.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "receipts:sync": "node scripts/sync-receipts.mjs"
   },
   "keywords": [
     "stellar",

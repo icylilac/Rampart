@@ -261,3 +261,23 @@ describe("verifyReceipt: not found", () => {
     expect(urls).toEqual([]);
   });
 });
+
+describe("verifyReceipt: temporarily unavailable", () => {
+  it("decides nothing when Soroban RPC is down", async () => {
+    const v = await verifyReceipt(check({ rpc: "down" }).reader, RECEIPT_ID);
+    expect(v).toMatchObject({ status: "temporarily_unavailable", unavailable: { source: "Soroban RPC" } });
+    expect(v.reason).toBe("Couldn't read Soroban RPC, so nothing was decided. Try again in a moment.");
+    expect(v.receipt).toBeUndefined();
+  });
+
+  it("decides nothing when Soroban RPC can't be reached", async () => {
+    const v = await verifyReceipt(check({ rpc: "throws" }).reader, SESSION);
+    expect(v.status).toBe("temporarily_unavailable");
+    expect(v.unavailable?.message).toContain("ECONNREFUSED");
+  });
+
+  it("keeps the receipt but decides nothing when Horizon is down", async () => {
+    const v = await verifyReceipt(check({ tx: "down" }).reader, RECEIPT_ID);
+    expect(v).toMatchObject({ status: "temporarily_unavailable", unavailable: { source: "Horizon" }, receipt: { txHash: DELIVERY_TX } });
+  });
+});

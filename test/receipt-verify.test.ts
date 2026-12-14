@@ -281,3 +281,44 @@ describe("verifyReceipt: temporarily unavailable", () => {
     expect(v).toMatchObject({ status: "temporarily_unavailable", unavailable: { source: "Horizon" }, receipt: { txHash: DELIVERY_TX } });
   });
 });
+
+describe("deliveredStroops", () => {
+  const receipt = { wallet: WALLET, direction: "ON" as const, asset: Asset.native().contractId(NET.passphrase) };
+  const usdcSac = new Asset("USDC", USDC_ISSUER).contractId(NET.passphrase);
+
+  it("adds up payments and path payments to the wallet", () => {
+    const ops = [payment({ amount: "1" }), payment({ type: "path_payment_strict_send", amount: "2.5" }), payment({ to: OTHER_WALLET, amount: "9" })];
+    expect(deliveredStroops(NET, receipt, ops)).toBe(35_000_000n);
+  });
+
+  it("counts a claimable balance the wallet can claim", () => {
+    const ops = [{ type: "create_claimable_balance", asset: `USDC:${USDC_ISSUER}`, amount: "10", claimants: [{ destination: WALLET }] }];
+    expect(deliveredStroops(NET, { ...receipt, asset: usdcSac }, ops)).toBe(100_000_000n);
+  });
+
+  it("counts a Stellar Asset Contract transfer made by a contract call", () => {
+    const ops = [
+      {
+        type: "invoke_host_function",
+        asset_balance_changes: [{ type: "transfer", from: SENDER, to: WALLET, amount: "4.0000000", asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: USDC_ISSUER }],
+      },
+    ];
+    expect(deliveredStroops(NET, { ...receipt, asset: usdcSac }, ops)).toBe(40_000_000n);
+  });
+
+  it("counts payments from the wallet for an off-ramp", () => {
+    const ops = [payment({ from: WALLET, to: SENDER, amount: "3" }), payment({ amount: "7" })];
+    expect(deliveredStroops(NET, { ...receipt, direction: "OFF" }, ops)).toBe(30_000_000n);
+  });
+});
+
+describe("isReceiptRef", () => {
+  it("accepts receipt ids, session ids and transaction hashes", () => {
+    expect(isReceiptRef(RECEIPT_ID)).toBe(true);
+    expect(isReceiptRef(`0x${DELIVERY_TX}`)).toBe(true);
+    expect(isReceiptRef(SESSION)).toBe(true);
+    expect(receiptIdHex(SESSION)).toBe(RECEIPT_ID);
+    expect(isReceiptRef(WALLET)).toBe(false);
+    expect(isReceiptRef("")).toBe(false);
+  });
+});

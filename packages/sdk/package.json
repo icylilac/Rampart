@@ -26,6 +26,11 @@
       "types": "./dist/types/sponsor.d.ts",
       "import": "./dist/esm/sponsor.js",
       "require": "./dist/cjs/sponsor.js"
+    },
+    "./receipts": {
+      "types": "./dist/types/receipts.d.ts",
+      "import": "./dist/esm/receipts.js",
+      "require": "./dist/cjs/receipts.js"
     }
   },
   "engines": {

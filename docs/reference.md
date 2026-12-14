@@ -816,6 +816,12 @@ sequenceDiagram
   `pnpm run receipt:check <contract> <session id | tx hash | receipt id | wallet>`,
   read the receipt straight from the contract and confirm its transaction on
   Horizon. Neither needs a key or an account.
+- **Verifying one:** the public receipt page at
+  [`/r/<id>`](https://rampartpay.xyz/r/21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0)
+  and `verifyReceipt` from `@rampart/sdk/receipts` answer **verified**,
+  **mismatched**, **not found** or **temporarily unavailable**: they also check
+  that the delivery moved the receipt's asset and amount to (or from) its
+  wallet. See [Verifying a receipt](verify-receipts.md).
 
 Turn it on with `RECEIPTS_CONTRACT_ID` and `RECEIPTS_ATTESTER_SECRET`; it's off
 when they're unset. Testnet deployment: [`CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT`](https://stellar.expert/explorer/testnet/contract/CDJK4Y5OLDZJE566HEYRVGBXT4E56EQC2VT6ZP25436M2BX2YRVWKUYT).

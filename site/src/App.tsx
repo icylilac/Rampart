@@ -15,7 +15,7 @@ const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
 
 // The explorer brings the Stellar SDK; only its own page loads it.
 const ReceiptsPage = lazy(() => import("./components/Receipts").then((m) => ({ default: m.ReceiptsPage })));
-const ReceiptVerifyPage = lazy(() => import("./components/ReceiptVerify").then((m) => ({ default: m.ReceiptVerifyPage }))));
+const ReceiptVerifyPage = lazy(() => import("./components/ReceiptVerify").then((m) => ({ default: m.ReceiptVerifyPage })));
 const NAV = [
   ["Reliability", "#problems"],
   ["Lifecycle", "#how"],

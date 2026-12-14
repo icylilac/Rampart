@@ -3,7 +3,7 @@ import { ReceiptReader, rampartLeadSource } from "@receipts/receipt-reader";
 import { API_URL } from "./api";
 import { CONTRACT, NETWORK_NAME } from "./network";
 
-export { CONTRACT, CONTRACT_URL, receiptsPath } from "./network";
+export { CONTRACT, CONTRACT_URL, receiptPath, receiptsPath } from "./network";
 
 /**
  * The explorer's chain access: SDF's public Soroban RPC and Horizon for the
@@ -28,4 +28,9 @@ export function newReader(): ReceiptReader {
     // stellar.expert's API refuses requests from other sites' pages.
     stellarExpert: false,
   });
+}
+
+/** A reader for one receipt: the verifier needs no event index or Rampart lead. */
+export function newSingleReader(): ReceiptReader {
+  return new ReceiptReader({ network: NETWORK, contractId: CONTRACT, stellarExpert: false });
 }

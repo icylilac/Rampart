@@ -238,3 +238,26 @@ describe("verifyReceipt: refunds", () => {
     expect(v.checks.some((c) => c.id === "refund_tx")).toBe(false);
   });
 });
+
+describe("verifyReceipt: not found", () => {
+  it("reports an id the contract has no receipt for", async () => {
+    const id = "ab".repeat(32);
+    const v = await verifyReceipt(check().reader, id);
+    expect(v).toMatchObject({ status: "not_found", receiptId: null, via: null, checks: [] });
+    expect(v.reason).toBe(`The contract ${CONTRACT} has no receipt for this id.`);
+  });
+
+  it("reports a session with no receipt", async () => {
+    const session = "00000000-0000-4000-8000-000000000000";
+    const v = await verifyReceipt(check().reader, session);
+    expect(v.status).toBe("not_found");
+  });
+
+  it("doesn't read the chain for something that can't be a receipt", async () => {
+    const { reader, urls } = check();
+    for (const id of ["", "hello", WALLET, "ab".repeat(31)]) {
+      expect((await verifyReceipt(reader, id)).status).toBe("not_found");
+    }
+    expect(urls).toEqual([]);
+  });
+});

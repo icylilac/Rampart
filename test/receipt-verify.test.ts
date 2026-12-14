@@ -154,3 +154,64 @@ describe("verifyReceipt: verified", () => {
     expect(v.checks.filter((c) => c.id.startsWith("expected_")).every((c) => c.ok)).toBe(true);
   });
 });
+
+describe("verifyReceipt: mismatched", () => {
+  it("reports a receipt whose delivery transaction Horizon doesn't know", async () => {
+    const v = await verifyReceipt(check({ tx: "missing" }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.reason).toBe(`Delivery transaction on Stellar: Horizon has no transaction ${DELIVERY_TX}.`);
+    expect(v.receipt?.txHash).toBe(DELIVERY_TX);
+  });
+
+  it("reports a delivery transaction that failed on Stellar", async () => {
+    const v = await verifyReceipt(check({ tx: "failed" }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.checks.find((c) => c.id === "delivery_successful")).toMatchObject({ ok: false });
+    expect(v.checks.some((c) => c.id === "delivery_payment")).toBe(false);
+  });
+
+  it("reports a delivery that paid someone else", async () => {
+    const v = await verifyReceipt(check({ ops: [payment({ to: OTHER_WALLET })] }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.reason).toBe(`Delivery moved the asset: It moved no XLM to ${WALLET}.`);
+  });
+
+  it("reports a delivery of a different amount", async () => {
+    const v = await verifyReceipt(check({ ops: [payment({ amount: "25.4999999" })] }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.checks.find((c) => c.id === "delivery_amount")).toMatchObject({
+      ok: false,
+      detail: "The receipt says 25.5 XLM; the transaction moved 25.4999999.",
+    });
+    expect(v.delivery?.deliveredAmount).toBe("25.4999999");
+  });
+
+  it("reports a delivery of a different asset", async () => {
+    const usdc = payment({ asset_type: "credit_alphanum4", asset_code: "USDC", asset_issuer: USDC_ISSUER });
+    const v = await verifyReceipt(check({ ops: [usdc] }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.checks.find((c) => c.id === "delivery_payment")?.ok).toBe(false);
+  });
+
+  it("reports a receipt whose wallet differs from what the contract stores", async () => {
+    const receipt = { wallet: nativeToScVal(Address.fromString(OTHER_WALLET)) };
+    const v = await verifyReceipt(check({ receipt }).reader, RECEIPT_ID);
+    expect(v.status).toBe("mismatched");
+    expect(v.receipt?.wallet).toBe(OTHER_WALLET);
+  });
+
+  it("reports what you expected when the contract says otherwise", async () => {
+    const v = await verifyReceipt(check().reader, RECEIPT_ID, { amount: "30", wallet: OTHER_WALLET });
+    expect(v.status).toBe("mismatched");
+    expect(v.checks.filter((c) => c.ok === false).map((c) => [c.id, c.detail])).toEqual([
+      ["expected_wallet", `Expected ${OTHER_WALLET}, but the contract says ${WALLET}.`],
+      ["expected_amount", "Expected 30, but the contract says 25.5."],
+    ]);
+    expect(v.reason).toBe(`Wallet: Expected ${OTHER_WALLET}, but the contract says ${WALLET}.`);
+  });
+
+  it("reports an expected asset, direction or status that differs", async () => {
+    const v = await verifyReceipt(check().reader, RECEIPT_ID, { asset: "USDC", direction: "OFF", status: "REFUNDED" });
+    expect(v.checks.filter((c) => c.ok === false).map((c) => c.id)).toEqual(["expected_asset", "expected_direction", "expected_status"]);
+  });
+});

@@ -835,6 +835,7 @@ Direction:    ON via STRIPE
 Amount:       25.5 XLM
 Delivery tx:  6f4ff6af43841f7caaa57ce60bfc01dbca33c6eab3fa45835cdecdcf72304975
 Recorded:     2026-10-19T08:49:32.000Z by GACZV7NOIP7KGN3QPAVC3NOTML6K4T7QKUCNY4QQOAVEXZDYCMJUDOBY
+Public page:  https://rampartpay.xyz/r/21f8bf4d3c7a6239f313b1861d5405b0078e6a5c8d4241ce1b3d32c2b7d046f0
 ✓ Delivery transaction succeeded in ledger 5275234 at 2026-10-19T08:49:17.000Z.
 ```
 

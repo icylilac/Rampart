@@ -354,7 +354,7 @@ function HorizonCheck({ txHash }: { txHash: string }) {
   );
 }
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+export function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
       <dt>{label}</dt>
@@ -364,7 +364,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** A hash or address, linked to stellar.expert when it has a page there, with a button to copy it whole. */
-function Id({ value, href, short }: { value: string; href?: string; short?: boolean }) {
+export function Id({ value, href, short }: { value: string; href?: string; short?: boolean }) {
   const text = short ? shorten(value, 8, 6) : value;
   return (
     <span className="rx-id">

@@ -68,16 +68,21 @@ export type RampSession = {
   provider: string;
   status: RampStatus;
   wallet_address: string;
+  anchor_domain: string | null;
+  stellar_tx_hash: string | null;
   asset: { code: string };
   fiat_currency: string | null;
   fiat_amount: string | null;
   crypto_amount: string | null;
   external_reference: string | null;
-  onchain_verified: boolean;
+  /** null until Stellar was checked. */
+  onchain_verified: boolean | null;
   failure_reason: string | null;
   /** Set once the delivery is recorded in the receipts contract. */
   receipt: { contract_id: string; receipt_id: string; status: "DELIVERED" | "REFUNDED"; tx_hash: string | null } | null;
   sandbox?: { scenario: string };
   created_at: string;
+  completed_at: string | null;
+  expires_at: string;
 };
 export type Project = { id: string; name: string; webhook_url: string | null; created_at: string; api_keys: ApiKey[] };

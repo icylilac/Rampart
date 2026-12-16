@@ -47,6 +47,7 @@ to the end, verifies the result on Stellar and writes a public receipt.
 | **Never stuck** | A reconciler polls providers, so a missed webhook can't strand a session. |
 | **Verified deliveries** | Every "completed" is checked on Stellar: transaction, destination, asset, amount and memo. |
 | **Public receipts** | Verified deliveries are recorded in a Soroban contract that anyone can check. |
+| **Operations dashboard** | Success rates, why ramps fail, which ones are stuck and what to do, and a timeline of everything that happened to each. |
 | **Non-custodial** | Rampart never holds keys or funds. Wallets sign; Rampart builds and checks. |
 
 ## How it works
@@ -204,7 +205,7 @@ customer ids (`session.payout`), which skip the forms on the next payout.
 | `src/` | API, session engine, reconciler, provider adapters, Stellar checks |
 | `packages/sdk/` | `@rampart/sdk` for server and browser ([docs](packages/sdk/README.md)) |
 | `contracts/ramp-receipts/` | The Soroban receipts contract ([docs](contracts/README.md)) |
-| `site/` | Website, dashboard and receipts explorer (React + Vite) |
+| `site/` | Website, dashboard with operations pages, and receipts explorer (React + Vite) |
 | `docs/reference.md` | Full reference: API, flows, statuses, data model, security, config |
 
 ## Status
@@ -215,8 +216,9 @@ customer ids (`session.payout`), which skip the forms on the next payout.
   onboarding, SEP-38 quotes (firm quotes confirmed with the anchor before
   their `quote_id` goes into SEP-24) and route comparison across anchors,
   Stripe, MoonPay and Transak, and SEP-31 cross-border payouts (sender and
-  receiver passed through SEP-12, firm quotes, payout corridors).
-- **Next:** SEP-6 quotes, an operator dashboard and mainnet receipts.
+  receiver passed through SEP-12, firm quotes, payout corridors), and the
+  operations dashboard.
+- **Next:** SEP-6 quotes, a webhook log with resend and mainnet receipts.
 
 ## Compliance
 

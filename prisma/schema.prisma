@@ -178,6 +178,7 @@ model RampSession {
   @@index([provider, providerRef])
   @@index([status, lastPolledAt])
   @@index([walletAddress])
+  @@index([projectId, livemode, createdAt])
   @@map("ramp_sessions")
 }
 
@@ -234,6 +235,8 @@ model WebhookDelivery {
   deliveredAt    DateTime?      @map("delivered_at")
 
   @@index([status, nextAttemptAt])
+  @@index([sessionId])
+  @@index([projectId, createdAt])
   @@map("webhook_deliveries")
 }
 

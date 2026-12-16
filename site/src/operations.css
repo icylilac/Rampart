@@ -45,3 +45,13 @@
 .ops-totals { display: flex; flex-wrap: wrap; gap: 12px 48px; margin: 0; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
 .ops-totals dt { color: var(--muted); }
 .ops-totals dd { margin: 0; }
+
+/* Needs a look */
+.ops-stuck { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); }
+.ops-stuck li { display: grid; grid-template-columns: 74px 1fr; gap: 16px; padding: 14px 16px; }
+.ops-stuck li + li { border-top: 1px solid var(--line); }
+.ops-stuck-what { display: grid; gap: 2px; min-width: 0; font-size: 14px; }
+.ops-flag { align-self: start; padding: 3px 8px; font-size: 12px; text-align: center; border: 1px solid var(--line); color: var(--amber); }
+.ops-flag.high { background: var(--failed); border-color: var(--failed); color: #fff; }
+.ops-advice { font-size: 14px; color: var(--muted); }
+.ramp-link:hover { text-decoration: underline; text-underline-offset: 3px; }

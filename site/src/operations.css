@@ -88,3 +88,14 @@
 .ops-table th, .ops-table td { padding: 9px 12px 9px 0; text-align: left; font-weight: 400; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .ops-table thead th { color: var(--muted); font-size: 13px; }
 .ops-table .num { padding: 9px 0 9px 12px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Why ramps failed */
+.ops-failures { display: grid; gap: 22px; margin: 0; padding: 0; list-style: none; }
+.ops-failures li { display: grid; gap: 4px; }
+.ops-failure-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; font-size: 15px; }
+.ops-failure-head strong { font-weight: 500; }
+.ops-failure-head .muted { font-size: 13px; }
+.ops-hbar { display: flex; align-items: center; gap: 8px; padding-right: 48px; font-size: 14px; }
+.ops-hbar span { flex: none; height: 10px; min-width: 3px; border-radius: 0 4px 4px 0; background: var(--failed); }
+.ops-example { display: block; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
+.ops-block .link-btn { justify-self: start; padding: 0; }

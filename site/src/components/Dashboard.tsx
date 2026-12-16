@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { GITHUB } from "../content";
 import { api, ApiError, setToken, type ApiKey, type Project, type RampSession, type User } from "../lib/api";
+import { opsPath } from "../lib/operator";
 import { Link, navigate } from "../lib/router";
 import { shortAddress } from "../lib/wallet";
 import { Icon } from "./Icon";
@@ -264,6 +265,9 @@ function ProjectCard({
           </p>
         </div>
         <div className="actions">
+          <Link className="btn btn-solid btn-sm" to={opsPath(project.id)} aria-label={`Operations for ${project.name}`}>
+            Operations <Icon name="arrow" />
+          </Link>
           <button className="btn btn-outline btn-sm" disabled={busy !== null} onClick={() => void addKey("test")}>
             <Icon name="plus" /> Add test key
           </button>

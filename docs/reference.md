@@ -710,11 +710,57 @@ stored, and signing out revokes it.
 | `DELETE` | `/v1/dashboard/projects/:id` | Delete: archives it, revokes its keys and stops webhooks; its ramps are kept |
 | `POST` | `/v1/dashboard/projects/:id/keys` | New `live` or `test` key, returned once |
 | `DELETE` | `/v1/dashboard/projects/:id/keys/:keyId` | Revoke a key; it stops working immediately |
-| `GET` | `/v1/dashboard/projects/:id/sessions` | The project's ramps, newest first (`mode` `test` or `live`, `limit`, cursor `starting_after`) |
+| `GET` | `/v1/dashboard/projects/:id/sessions` | The project's ramps, newest first (`mode` `test` or `live`, `outcome`, `provider`, `search`, `limit`, cursor `starting_after`) |
+| `GET` | `/v1/dashboard/projects/:id/sessions/:sessionId` | One ramp: its timeline, why it failed or is stuck, the provider's reference |
+| `POST` | `/v1/dashboard/projects/:id/sessions/:sessionId/recheck` | Ask the provider (or Stellar) about it now, then the same answer |
+| `GET` | `/v1/dashboard/projects/:id/overview` | Totals, success rate, speed, failures and providers (`mode`, `days` 7, 30 or 90) |
+| `GET` | `/v1/dashboard/projects/:id/stuck` | Ramps that need a look, most urgent first (`mode`, `limit`) |
 
 Projects made with `pnpm run project:create` have no owner and don't appear in
 anyone's dashboard. The site calls the API set in `VITE_RAMPART_API_URL` at
 build time (default `http://localhost:8080`).
+
+### Operations
+
+**Operations** on a project opens `/dashboard/projects/<id>`: how its ramps are
+doing, what is stuck, why ramps fail, and a search over all of them. Each ramp
+has its own page with everything that happened to it. The filters live in the
+URL, so a view can be bookmarked or sent to a colleague with access.
+
+**Outcomes.** Every number counts ramps by what became of them
+(`src/domain/outcome.ts`), by the UTC day they were created:
+
+| Outcome | Which ramps |
+|---|---|
+| Delivered | `COMPLETED`, unless Stellar contradicts it |
+| Failed | `FAILED`, `REFUNDED`, and `COMPLETED` ramps whose funds aren't on Stellar as they should be |
+| Abandoned | `EXPIRED`: the user never finished |
+| In progress | Everything still open |
+
+The **success rate** is delivered out of delivered plus failed. Abandoned and
+open ramps are left out, as they don't say whether ramps work. With nothing
+finished there is no rate, rather than 0%. **Typical delivery** is the median
+time from creating the session to its delivery.
+
+**Needs a look** (`src/domain/stuck.ts`) is not tied to the chosen period:
+
+| Shown when | After | Urgent |
+|---|---|:-:|
+| Paid, but the provider hasn't delivered | 1 hour; 24 hours for anchors, whose bank transfers are slow | ✓ |
+| Completed, but not confirmed on Stellar | 45 minutes | ✓ |
+| Waiting for the user's payment | 24 hours | |
+| Past its expiry, but still open (is the worker running?) | 10 minutes | |
+| Delivered, but the receipts contract refused the receipt | at once | |
+
+**Failures** are sorted into kinds from the provider's status and message
+(`src/domain/failures.ts`): identity or risk check, payment declined, amount or
+market not supported, couldn't start, completed but not on Stellar, refunded,
+and other. Each shows its most common message in the provider's own words.
+
+**A ramp's timeline** joins its status changes (and whether a webhook or a poll
+found them), provider webhooks, sponsored setup, the check on Stellar, the
+receipt, and webhooks to your server. Provider payloads aren't returned, as
+they can hold what the user told the provider.
 
 To set up Supabase Auth:
 
@@ -1195,6 +1241,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     ├── cli/project-create.ts   # create a project and its keys
     ├── config.ts               # validated environment
     ├── domain/status.ts        # unified lifecycle + provider status mappings
+    ├── domain/outcome.ts · failures.ts · stuck.ts · timeline.ts  # what the operations pages count and say
     ├── domain/quote.ts         # the normalized quote, SEP-38 asset ids, exact decimals
     ├── engine/
     │   ├── sessions.ts         # create, apply updates (state machine), verify, actions
@@ -1203,6 +1250,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     │   ├── reconciler.ts       # polling, expiry, verification retries, sandbox
     │   ├── receipts.ts         # record / refund on-chain receipts
     │   ├── quotes.ts           # list, sign, select and bind quotes; check them before use
+    │   ├── operator/           # the operations pages' queries: overview, stuck, search, one ramp
     │   └── serialize.ts        # public JSON shapes
     ├── http/                   # API key / client secret auth, sandbox checkout page
     ├── providers/
@@ -1261,7 +1309,8 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] SEP-6 (non-interactive) anchors, with SEP-12 KYC passed through
 - [x] SEP-31 cross-border payouts: parties through SEP-12, firm quotes (context sep31), payout corridors
 - [ ] SEP-6 quotes (`deposit-exchange`, `withdraw-exchange`)
-- [ ] Dashboard for project operators (sessions, failures, delivery logs)
+- [x] Dashboard for project operators: success rates, failures, stuck ramps, and a timeline per ramp
+- [ ] Webhook delivery log with resend
 - [ ] Metrics and alerting on stuck sessions
 - [ ] Receipts contract on mainnet, with the admin on a multisig
 

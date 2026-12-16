@@ -1,14 +1,15 @@
 import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from "react";
 
-/** A tiny path router: the site has four pages, so no library. Vercel rewrites every path to index.html. */
+/** A tiny path router: the site has few pages, so no library. Vercel rewrites every path to index.html. */
 
 const listeners = new Set<() => void>();
 
-export function navigate(to: string, { replace = false } = {}) {
+/** `keepScroll` is for changes within a page, like a filter. */
+export function navigate(to: string, { replace = false, keepScroll = false } = {}) {
   if (replace) history.replaceState(null, "", to);
   else history.pushState(null, "", to);
   listeners.forEach((l) => l());
-  window.scrollTo(0, 0);
+  if (!keepScroll) window.scrollTo(0, 0);
 }
 
 export function useLocation(): { path: string; search: URLSearchParams } {

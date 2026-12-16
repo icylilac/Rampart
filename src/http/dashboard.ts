@@ -11,6 +11,7 @@ import { ApiError, notFound } from "../lib/errors";
 import { isStellarAddress } from "../lib/wallet-challenge";
 import { webhookUrlProblem } from "../lib/webhook-target";
 import { requireUser } from "./auth";
+import { ownedProject } from "./owned-project";
 
 /**
  * Dashboard API: sign-in (Supabase Auth: email + password, Google, GitHub,
@@ -71,13 +72,6 @@ const serializeProject = (p: Project & { apiKeys: ApiKey[] }) => ({
   created_at: p.createdAt.toISOString(),
   api_keys: p.apiKeys.map(serializeKey),
 });
-
-/** A project the user owns and hasn't deleted; anyone else's looks like it doesn't exist. */
-async function ownedProject(userId: string, id: string) {
-  const project = await db().project.findFirst({ where: { id, ownerId: userId, archivedAt: null } });
-  if (!project) throw notFound("Project");
-  return project;
-}
 
 export function dashboardRoutes(app: FastifyInstance) {
   const cfg = config();

@@ -131,3 +131,24 @@
 .ops-details dt { color: var(--muted); }
 .ops-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .ops-ext { text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 1240px) {
+  .ops-pair { grid-template-columns: 1fr; }
+  .ops-pair > .box + .box { border-left: 1px solid var(--line); border-top: 0; }
+  .ops-tiles { grid-template-columns: 1fr 1fr; }
+  .ops-tile:nth-child(3) { border-left: 0; padding-left: 56px; }
+  .ops-tile:nth-child(n + 3) { border-top: 1px solid var(--line); }
+}
+@media (max-width: 720px) {
+  .ops-block { padding: 24px 20px; }
+  .ops-tile, .ops-tile:first-child, .ops-tile:nth-child(3) { padding: 18px 20px; }
+  .ops-tile-value { font-size: 30px; }
+  .ops-filters { grid-template-columns: 1fr 1fr; }
+  .ops-filters .ops-find { grid-column: 1 / -1; grid-row: 2; }
+  .ops-filters .btn { grid-column: 1 / -1; }
+  .ops-stuck li { grid-template-columns: 1fr; gap: 8px; }
+  .ops-flag { justify-self: start; }
+  .ops-details > div { grid-template-columns: 1fr; gap: 0; }
+  .ops-plot { gap: 6px; }
+  .ops-axis { width: 22px; }
+}

@@ -4,6 +4,8 @@ import { ForgotPasswordPage, LoginPage, OAuthCallbackPage, ResetPasswordPage, Si
 import { CodeTabs } from "./components/CodeTabs";
 import { DashboardPage } from "./components/Dashboard";
 import { Icon } from "./components/Icon";
+import { OperationsPage } from "./components/ops/OperationsPage";
+import { RampPage } from "./components/ops/RampPage";
 import { RampVisual } from "./components/RampVisual";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
@@ -44,7 +46,10 @@ const TITLES: Record<string, string> = {
   "/receipts": "Receipts explorer · Rampart",
 };
 
-/** Routes: the landing page, sign-in, sign-up, the dashboard, the receipts explorer and the public receipt page. */
+/** A project's operations, and one of its ramps. */
+const OPS_PATH = /^\/dashboard\/projects\/([0-9a-f-]{36})(?:\/ramps\/([0-9a-f-]{36}))?$/;
+
+/** Routes: the landing page, sign-in, sign-up, the dashboard and its operations pages, the receipts explorer and the public receipt page. */
 export function App() {
   const { path, search } = useLocation();
   const signedIn = Boolean(getToken());
@@ -53,15 +58,16 @@ export function App() {
   const redirect =
     (path === "/login" || path === "/signup") && signedIn
       ? next
-      : (path === "/dashboard" || path === "/account") && !signedIn
-        ? `/login?next=${path}`
+      : (path === "/dashboard" || path.startsWith("/dashboard/") || path === "/account") && !signedIn
+        ? `/login?next=${encodeURIComponent(path)}`
         : null;
 
   useEffect(() => {
     if (redirect) navigate(redirect, { replace: true });
   }, [redirect]);
   useEffect(() => {
-    document.title = TITLES[path] ?? (path.startsWith("/r/") ? "Receipt check · Rampart" : "Rampart: fiat ramps for Stellar, verified on-chain");
+    const title = path.startsWith("/r/") ? "Receipt check · Rampart" : path.startsWith("/dashboard/") ? "Operations · Rampart" : "Rampart: fiat ramps for Stellar, verified on-chain";
+    document.title = TITLES[path] ?? title;
   }, [path]);
 
   if (redirect) return null;
@@ -71,6 +77,8 @@ export function App() {
   if (path === "/forgot") return <ForgotPasswordPage />;
   if (path === "/auth/reset") return <ResetPasswordPage />;
   if (path === "/dashboard") return <DashboardPage />;
+  const ops = OPS_PATH.exec(path);
+  if (ops) return ops[2] ? <RampPage key={ops[2]} projectId={ops[1]!} sessionId={ops[2]} /> : <OperationsPage key={ops[1]} projectId={ops[1]!} />;
   if (path === "/account") return <AccountPage />;
   // Public: anyone can check a receipt, signed in or not.
   if (path.startsWith("/r/") && path.length > 3)

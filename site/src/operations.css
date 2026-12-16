@@ -1,0 +1,36 @@
+/* Operations: a project's ramps, and one ramp. Outcome colours pass a colour-blind check against each
+   other on white; grey is context (abandoned), never a verdict. */
+:root {
+  --delivered: #0E8C7E;
+  --failed: #B42318;
+  --abandoned: #A3ABBA;
+  --open: #D5DAE3;
+  --amber: #9A6700;
+}
+.good { color: var(--teal-deep); }
+.bad { color: var(--failed); }
+
+.ops-head { gap: 16px; }
+.ops-head .back-link { justify-self: start; }
+.ops-head h1 { overflow-wrap: anywhere; }
+.ops-controls { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; }
+.ops-switch { display: inline-flex; border: 1px solid var(--line); }
+.ops-switch button { height: 32px; padding: 0 14px; font-size: 14px; color: var(--muted); }
+.ops-switch button::first-letter { text-transform: uppercase; }
+.ops-switch button + button { border-left: 1px solid var(--line); }
+.ops-switch button:hover { color: var(--ink); }
+.ops-switch button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+
+.ops-block { display: grid; gap: 18px; align-content: start; padding: 32px 56px; min-width: 0; }
+.ops-block h2 { font-size: 22px; }
+.ops-block p { margin: 0; }
+.ops-body > .box { border-top: 0; }
+.dash main > .ops-body + .box { border-top: 0; }
+.ops-stale { opacity: .55; transition: opacity .15s .15s; }
+.ops-pair { display: grid; grid-template-columns: 2fr 3fr; }
+.ops-ramp { grid-template-columns: 1fr 1fr; }
+.ops-pair > .box { border-top: 0; }
+.ops-pair > .box + .box { border-left: 0; }
+.ops-count { display: inline-block; margin-left: 6px; padding: 1px 8px; font-size: 14px; letter-spacing: 0; vertical-align: 3px; background: var(--ink); color: #fff; }
+.ops-define { font-size: 14px; }
+.ops-define.ops-block { display: block; margin: 0; }

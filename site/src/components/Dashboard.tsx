@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { GITHUB } from "../content";
 import { api, ApiError, setToken, type ApiKey, type Project, type RampSession, type User } from "../lib/api";
-import { receiptPath } from "../lib/network";
 import { Link, navigate } from "../lib/router";
 import { shortAddress } from "../lib/wallet";
 import { Icon } from "./Icon";
+import { RampRow } from "./RampRow";
 
 const DOCS = `${GITHUB}/blob/main/docs/reference.md`;
 
@@ -435,14 +435,6 @@ function WebhookField({ project, onChange }: { project: Project; onChange: (p: P
   );
 }
 
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-
-function amount(s: RampSession) {
-  const fiat = s.fiat_amount ? `${Number(s.fiat_amount)} ${s.fiat_currency ?? ""}`.trim() : null;
-  const crypto = s.crypto_amount ? `${Number(s.crypto_amount)} ${s.asset.code}` : s.asset.code;
-  return s.direction === "ON" ? `${fiat ?? "?"} → ${crypto}` : `${crypto} → ${fiat ?? s.fiat_currency ?? "fiat"}`;
-}
-
 /** The project's ramps, test or live, newest first. Loaded when opened. */
 function Ramps({ project }: { project: Project }) {
   const [open, setOpen] = useState(false);
@@ -507,31 +499,7 @@ function Ramps({ project }: { project: Project }) {
           {rows && rows.length > 0 && (
             <ul className="ramp-list">
               {rows.map((s) => (
-                <li key={s.id} className="ramp-row">
-                  <span className={`ramp-status ${s.status.toLowerCase()}`}>{s.status.replace(/_/g, " ")}</span>
-                  <span className="ramp-what">
-                    <strong>{s.direction === "ON" ? "On-ramp" : "Off-ramp"}</strong> {amount(s)}
-                    <span className="mono-label">
-                      {s.provider.toLowerCase()}
-                      {s.sandbox ? ` · ${s.sandbox.scenario.replace(/_/g, " ")}` : ""}
-                      {s.onchain_verified ? " · verified on Stellar" : ""}
-                    </span>
-                    {s.failure_reason && <span className="ramp-fail">{s.failure_reason}</span>}
-                    {s.receipt && (
-                      <Link
-                        className="ramp-receipt"
-                        to={receiptPath(s.receipt.receipt_id, { wallet: s.wallet_address, amount: s.crypto_amount ?? undefined, asset: s.asset.code })}
-                        title="Check this ramp's receipt against the contract and Stellar, holding it to what this dashboard shows"
-                      >
-                        {s.receipt.status === "REFUNDED" ? "Receipt (refunded)" : "On-chain receipt"} <Icon name="arrow" />
-                      </Link>
-                    )}
-                  </span>
-                  <code className="ramp-wallet" title={s.wallet_address}>
-                    {shortAddress(s.wallet_address)}
-                  </code>
-                  <span className="muted ramp-when">{when(s.created_at)}</span>
-                </li>
+                <RampRow key={s.id} projectId={project.id} session={s} />
               ))}
             </ul>
           )}

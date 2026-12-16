@@ -99,3 +99,9 @@
 .ops-hbar span { flex: none; height: 10px; min-width: 3px; border-radius: 0 4px 4px 0; background: var(--failed); }
 .ops-example { display: block; font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .ops-block .link-btn { justify-self: start; padding: 0; }
+
+/* All ramps */
+.ops-filters { display: grid; grid-template-columns: auto auto 1fr auto; gap: 12px; align-items: end; }
+.ops-filters label { display: grid; gap: 4px; min-width: 0; font-size: 13px; color: var(--muted); }
+.ops-filters select, .ops-filters input { width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 0; background: #fff; color: var(--ink); font: inherit; font-size: 14px; }
+.ops-more { margin-top: 14px; }

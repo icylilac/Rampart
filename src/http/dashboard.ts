@@ -1,16 +1,16 @@
-import type { ApiKey, Prisma, Project, User } from "@prisma/client";
+import type { ApiKey, Project, User } from "@prisma/client";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { config } from "../config";
 import { linkWallet, signOut, signOutEverywhere, supabaseSignIn, walletChallenge, walletSignIn, type SignedIn } from "../engine/accounts";
 import { supabaseUser } from "../lib/supabase-auth";
 import { addApiKey, createProject } from "../engine/projects";
-import { serializeSession } from "../engine/serialize";
 import { db } from "../lib/db";
 import { ApiError, notFound } from "../lib/errors";
 import { isStellarAddress } from "../lib/wallet-challenge";
 import { webhookUrlProblem } from "../lib/webhook-target";
 import { requireUser } from "./auth";
+import { operatorRoutes } from "./operator";
 import { ownedProject } from "./owned-project";
 
 /**
@@ -31,12 +31,6 @@ const supabaseBody = z.object({ access_token: z.string().min(1).max(4000) }).str
 const keyBody = z.object({ mode: z.enum(["live", "test"]) }).strict();
 const projectParams = z.object({ id: z.string().uuid() });
 const keyParams = z.object({ id: z.string().uuid(), keyId: z.string().uuid() });
-const sessionsQuery = z.object({
-  mode: z.enum(["live", "test"]).default("test"),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-  starting_after: z.string().uuid().optional(),
-});
-
 const serializeUser = (u: User) => ({
   object: "user",
   id: u.id,
@@ -224,22 +218,6 @@ export function dashboardRoutes(app: FastifyInstance) {
     return reply.status(204).send();
   });
 
-  // The project's ramps, newest first, one mode at a time (the dashboard's two tabs).
-  app.get("/v1/dashboard/projects/:id/sessions", async (request) => {
-    const { user } = await requireUser(request);
-    const { id } = projectParams.parse(request.params);
-    const q = sessionsQuery.parse(request.query);
-    await ownedProject(user.id, id);
-    const where: Prisma.RampSessionWhereInput = { projectId: id, livemode: q.mode === "live" };
-    if (q.starting_after) {
-      const cursor = await db().rampSession.findFirst({ where: { id: q.starting_after, projectId: id } });
-      if (!cursor) throw new ApiError(400, "invalid_cursor", "starting_after does not match a session.");
-      where.OR = [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }];
-    }
-    const rows = await db().rampSession.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: q.limit + 1 });
-    return { object: "list", data: rows.slice(0, q.limit).map((s) => serializeSession(s)), has_more: rows.length > q.limit };
-  });
-
   app.delete("/v1/dashboard/projects/:id/keys/:keyId", async (request) => {
     const { user } = await requireUser(request);
     const { id, keyId } = keyParams.parse(request.params);
@@ -249,4 +227,7 @@ export function dashboardRoutes(app: FastifyInstance) {
     const revoked = key.revokedAt ? key : await db().apiKey.update({ where: { id: key.id }, data: { revokedAt: new Date() } });
     return serializeKey(revoked);
   });
+
+  // ---------------------------------------------------------------- ramps: totals, search, timelines
+  operatorRoutes(app);
 }

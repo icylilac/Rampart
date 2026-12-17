@@ -29,7 +29,7 @@ export async function enqueueSessionEvent(session: RampSession): Promise<void> {
     data: { object: serializeSession(session) },
   };
   await db().webhookDelivery.create({
-    data: { projectId: session.projectId, sessionId: session.id, eventType: payload.type, payload },
+    data: { projectId: session.projectId, sessionId: session.id, livemode: session.livemode, eventType: payload.type, payload },
   });
 }
 

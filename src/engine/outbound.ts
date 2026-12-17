@@ -19,16 +19,22 @@ export function signPayload(secret: string, body: string, timestamp = Math.floor
   return `t=${timestamp},v1=${hmacHex(secret, `${timestamp}.${body}`)}`;
 }
 
+export const TEST_EVENT = "webhook.test";
+
+const newEvent = (type: string, livemode: boolean) => ({
+  id: `evt_${randomUUID().replace(/-/g, "")}`,
+  object: "event",
+  type,
+  created: Math.floor(Date.now() / 1000),
+  livemode,
+});
+
 /** Queues a ramp_session.updated event for the project's webhook endpoint, if it has one. */
 export async function enqueueSessionEvent(session: RampSession): Promise<void> {
   const project = await db().project.findUnique({ where: { id: session.projectId }, select: { webhookUrl: true } });
   if (!project?.webhookUrl) return;
   const payload = {
-    id: `evt_${randomUUID().replace(/-/g, "")}`,
-    object: "event",
-    type: "ramp_session.updated",
-    created: Math.floor(Date.now() / 1000),
-    livemode: session.livemode,
+    ...newEvent("ramp_session.updated", session.livemode),
     data: { object: serializeSession(session) },
   };
   await db().webhookDelivery.create({
@@ -150,3 +156,22 @@ export async function resendDelivery(projectId: string, id: string, network: Net
 }
 
 const noWebhookUrl = () => conflict("no_webhook_url", "This project has no webhook URL. Set one first.");
+
+/**
+ * Sends a webhook.test event, signed like any other, to check an endpoint.
+ * Its type is its own and it holds no session, so a server can't mistake it
+ * for a ramp. One try, no retries.
+ */
+export async function sendTestEvent(projectId: string, livemode: boolean, network: Network = {}): Promise<WebhookDelivery> {
+  const project = await db().project.findUniqueOrThrow({ where: { id: projectId }, select: { webhookUrl: true } });
+  if (!project.webhookUrl) throw noWebhookUrl();
+  const payload = {
+    ...newEvent(TEST_EVENT, livemode),
+    data: { object: { object: "webhook_test", project_id: projectId, message: "Your endpoint works. No ramp is behind this event." } },
+  };
+  // Not PENDING, so the worker leaves it to this request, and an interrupted one reads as not sent.
+  const { id } = await db().webhookDelivery.create({
+    data: { projectId, livemode, eventType: payload.type, payload, status: "FAILED", lastError: "Not sent." },
+  });
+  return resendDelivery(projectId, id, network);
+}

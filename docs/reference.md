@@ -668,7 +668,11 @@ signatures, so the API key never leaves the project's server.
 Outbound webhooks (`ramp_session.updated`) are signed with
 `Rampart-Signature: t=<unix>,v1=<hex HMAC-SHA256(project secret, "t.body")>`
 and retried with backoff (30 s up to 12 h, 9 attempts). The SDK's
-`Rampart.webhooks.constructEvent()` verifies them.
+`Rampart.webhooks.constructEvent()` verifies them. An event can arrive more
+than once, always with the same id (`id` in the body and the
+`Rampart-Event-Id` header), so skip ids you have handled. The dashboard's
+[webhook log](#webhook-log) shows every event and can send it again; its test
+button sends a `webhook.test` event, which has no session behind it.
 
 ## Dashboard and accounts
 
@@ -715,6 +719,11 @@ stored, and signing out revokes it.
 | `POST` | `/v1/dashboard/projects/:id/sessions/:sessionId/recheck` | Ask the provider (or Stellar) about it now, then the same answer |
 | `GET` | `/v1/dashboard/projects/:id/overview` | Totals, success rate, speed, failures and providers (`mode`, `days` 7, 30 or 90) |
 | `GET` | `/v1/dashboard/projects/:id/stuck` | Ramps that need a look, most urgent first (`mode`, `limit`) |
+| `GET` | `/v1/dashboard/projects/:id/webhooks` | Webhooks sent to the project's server, newest first (`mode`, `status`, `search` by session or event id, `limit`, cursor `starting_after`), and how many `failed` in all |
+| `GET` | `/v1/dashboard/projects/:id/webhooks/:deliveryId` | One webhook with its payload |
+| `POST` | `/v1/dashboard/projects/:id/webhooks/:deliveryId/resend` | Send it again now; answers with how it went |
+| `POST` | `/v1/dashboard/projects/:id/webhooks/resend-failed` | Queue every failed webhook of a `mode` again; returns `queued` and `remaining` |
+| `POST` | `/v1/dashboard/projects/:id/webhooks/test` | Send a signed `webhook.test` event for a `mode`; answers with how it went |
 
 Projects made with `pnpm run project:create` have no owner and don't appear in
 anyone's dashboard. The site calls the API set in `VITE_RAMPART_API_URL` at
@@ -761,6 +770,27 @@ and other. Each shows its most common message in the provider's own words.
 found them), provider webhooks, sponsored setup, the check on Stellar, the
 receipt, and webhooks to your server. Provider payloads aren't returned, as
 they can hold what the user told the provider.
+
+### Webhook log
+
+**Webhook log** on a project's operations opens
+`/dashboard/projects/<id>/webhooks`: every webhook sent to the project's
+server, what the server answered, how many tries it took, and the payload.
+
+- **Resend** sends one now and shows the answer. A failed webhook gets one try
+  and stays failed if that fails too. One that had already arrived still counts
+  as received, whatever the server answers this time. For one still waiting,
+  **Send now** makes its next scheduled try early.
+- **Resend all failed** queues the mode's failed webhooks for the worker,
+  oldest first and 250 ms apart, up to 1,000 at a time. Each gets one more try.
+  With the worker running once a minute (as on Vercel) 25 go out per pass.
+- **Send test event** sends a signed `webhook.test` event, once. Test events
+  are in the log, but not in the failed count or in "resend all".
+
+A resent event is the one first sent: same id, same body, with the session as
+it was then, and a new signature. It goes to the project's current webhook URL,
+so a wrong URL can be fixed first. With no URL set, sending answers 409
+`no_webhook_url`. Sending is limited to 30 requests a minute per IP address.
 
 To set up Supabase Auth:
 
@@ -1047,10 +1077,13 @@ erDiagram
     string sep24_quote_id "what the anchor got"
   }
   WEBHOOK_DELIVERY {
+    string session_id "null for a test event"
+    boolean livemode
     string event_type
     enum status "PENDING | DELIVERED | FAILED"
     int attempts
     datetime next_attempt_at
+    datetime resent_at
   }
 ```
 
@@ -1246,11 +1279,11 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
     ├── engine/
     │   ├── sessions.ts         # create, apply updates (state machine), verify, actions
     │   ├── inbound.ts          # provider webhook ingestion + deduplication
-    │   ├── outbound.ts         # signed webhooks to projects, retries
+    │   ├── outbound.ts         # signed webhooks to projects: retries, resends, test events
     │   ├── reconciler.ts       # polling, expiry, verification retries, sandbox
     │   ├── receipts.ts         # record / refund on-chain receipts
     │   ├── quotes.ts           # list, sign, select and bind quotes; check them before use
-    │   ├── operator/           # the operations pages' queries: overview, stuck, search, one ramp
+    │   ├── operator/           # the operations pages' queries: overview, stuck, search, one ramp, webhook log
     │   └── serialize.ts        # public JSON shapes
     ├── http/                   # API key / client secret auth, sandbox checkout page
     ├── providers/
@@ -1310,7 +1343,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] SEP-31 cross-border payouts: parties through SEP-12, firm quotes (context sep31), payout corridors
 - [ ] SEP-6 quotes (`deposit-exchange`, `withdraw-exchange`)
 - [x] Dashboard for project operators: success rates, failures, stuck ramps, and a timeline per ramp
-- [ ] Webhook delivery log with resend
+- [x] Webhook delivery log with resend and test events
 - [ ] Metrics and alerting on stuck sessions
 - [ ] Receipts contract on mainnet, with the admin on a multisig
 

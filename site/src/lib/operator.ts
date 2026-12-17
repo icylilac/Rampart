@@ -41,6 +41,32 @@ export type SessionReport = {
   timeline: TimelineEntry[];
 };
 
+export type DeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
+/** A webhook to the project's server. */
+export type Delivery = {
+  id: string;
+  event_id: string | null;
+  type: string;
+  livemode: boolean;
+  /** null for a test event. */
+  session_id: string | null;
+  status: DeliveryStatus;
+  attempts: number;
+  last_status_code: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  created_at: string;
+  delivered_at: string | null;
+  resent_at: string | null;
+  /** Only when asked for by itself. */
+  payload?: unknown;
+};
+/** `failed` counts every failure in the mode, whatever the filter, without test events. */
+export type DeliveryPage = { data: Delivery[]; has_more: boolean; failed: number };
+
+export const DELIVERY_STATUSES: DeliveryStatus[] = ["DELIVERED", "PENDING", "FAILED"];
+export const DELIVERY_LABEL: Record<DeliveryStatus, string> = { DELIVERED: "Received", PENDING: "Waiting", FAILED: "Never received" };
+
 export const OUTCOMES: Outcome[] = ["delivered", "failed", "abandoned", "open"];
 export const OUTCOME_LABEL: Record<Outcome, string> = { delivered: "Delivered", failed: "Failed", abandoned: "Abandoned", open: "In progress" };
 
@@ -49,6 +75,7 @@ export const providerLabel = (p: string) => PROVIDER_LABEL[p] ?? p;
 
 export const opsPath = (projectId: string) => `/dashboard/projects/${projectId}`;
 export const rampPath = (projectId: string, sessionId: string) => `${opsPath(projectId)}/ramps/${sessionId}`;
+export const webhooksPath = (projectId: string, view: { mode: Mode; status?: DeliveryStatus; search?: string }) => `${opsPath(projectId)}/webhooks?${new URLSearchParams(view)}`;
 
 /** The session ended elsewhere, or expired: back to sign-in, then here again. */
 export function toSignIn() {

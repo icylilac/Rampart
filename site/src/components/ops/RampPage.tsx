@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { api, ApiError, type User } from "../../lib/api";
 import { amount, since } from "../../lib/format";
-import { opsPath, providerLabel, rampPath, toSignIn, useDashboard, type SessionReport } from "../../lib/operator";
+import { opsPath, providerLabel, rampPath, toSignIn, useDashboard, webhooksPath, type SessionReport } from "../../lib/operator";
 import { Link } from "../../lib/router";
 import { DashFooter, DashNav } from "../Dashboard";
 import { StatusChip } from "../RampRow";
@@ -75,6 +75,9 @@ export function RampPage({ projectId, sessionId }: { projectId: string; sessionI
             <section className="box ops-block">
               <h2>What happened</h2>
               <Timeline entries={r.timeline} open={OPEN.includes(r.session.status)} />
+              {r.timeline.some((e) => e.kind === "webhook") && (
+                <Link className="link-btn" to={webhooksPath(projectId, { mode: r.session.livemode ? "live" : "test", search: sessionId })}>See or resend its webhooks</Link>
+              )}
             </section>
             <section className="box ops-block">
               <h2>Details</h2>

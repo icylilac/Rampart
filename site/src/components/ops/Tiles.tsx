@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { duration, percent } from "../../lib/format";
-import type { Overview } from "../../lib/operator";
+import { webhooksPath, type Overview } from "../../lib/operator";
+import { Link } from "../../lib/router";
 
 function Tile({ label, value, children }: { label: string; value: string; children?: ReactNode }) {
   return (
@@ -45,7 +46,7 @@ export function Tiles({ overview: o }: { overview: Overview }) {
 }
 
 /** Amounts delivered and webhooks sent: worth knowing, not worth a tile. */
-export function Totals({ overview: o }: { overview: Overview }) {
+export function Totals({ overview: o, projectId }: { overview: Overview; projectId: string }) {
   const { delivered, pending, failed } = o.webhooks;
   return (
     <dl className="ops-totals">
@@ -62,7 +63,12 @@ export function Totals({ overview: o }: { overview: Overview }) {
             <>
               {delivered.toLocaleString()} received
               {pending > 0 && ` · ${pending.toLocaleString()} waiting`}
-              {failed > 0 && <strong className="bad"> · {failed.toLocaleString()} never received</strong>}
+              {failed > 0 && (
+                <>
+                  {" · "}
+                  <Link className="ops-ext bad" to={webhooksPath(projectId, { mode: o.mode, status: "FAILED" })}>{failed.toLocaleString()} never received</Link>
+                </>
+              )}
             </>
           )}
         </dd>

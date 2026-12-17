@@ -3,6 +3,7 @@ import type { RampSession, WebhookDelivery } from "@prisma/client";
 import { config } from "../config";
 import { decrypt, hmacHex } from "../lib/crypto";
 import { db } from "../lib/db";
+import { conflict, notFound } from "../lib/errors";
 import { assertDeliverable, postPinned, resolveHost, type ResolveHost } from "../lib/webhook-target";
 import type { FetchLike } from "../stellar/horizon";
 import { serializeSession } from "./serialize";
@@ -105,3 +106,47 @@ export async function deliverDue(limit = 25, fetchImpl?: FetchLike, now = new Da
   for (const d of due) if (await attempt(d, now, { fetchImpl, resolve })) sent++;
   return sent;
 }
+
+/** A project's delivery, or a 404. Another project's looks like it doesn't exist. */
+export async function ownDelivery(projectId: string, id: string): Promise<WebhookDelivery> {
+  const d = await db().webhookDelivery.findFirst({ where: { id, projectId } });
+  if (!d) throw notFound("Webhook");
+  return d;
+}
+
+/**
+ * Sends a delivery now, because someone asked. It is the same event with the
+ * same id, so a server that already handled it can tell, and it goes to the
+ * project's current URL.
+ *
+ * A waiting delivery gets its next try early. A finished one gets a single
+ * try and no retries: if that fails, a failed delivery stays failed, and one
+ * that had arrived still counts as delivered.
+ */
+export async function resendDelivery(projectId: string, id: string, network: Network = {}): Promise<WebhookDelivery> {
+  await ownDelivery(projectId, id);
+  const d = await db().webhookDelivery.findUniqueOrThrow({ where: { id }, include: withTarget });
+  if (!d.project.webhookUrl) throw noWebhookUrl();
+  const now = new Date();
+  if (d.status === "PENDING") {
+    await attempt(d, now, network);
+  } else {
+    const claimed = await db().webhookDelivery.updateMany({
+      where: { id, attempts: d.attempts, status: d.status },
+      data: { attempts: d.attempts + 1, resentAt: d.attempts > 0 ? now : undefined },
+    });
+    // Nothing claimed: someone else is resending it this moment.
+    if (claimed.count > 0) {
+      const { statusCode, error } = await post(d, d.project.webhookUrl, network);
+      await db().webhookDelivery.update({
+        where: { id },
+        data: error
+          ? { lastStatusCode: statusCode, lastError: error }
+          : { status: "DELIVERED", deliveredAt: d.deliveredAt ?? new Date(), lastStatusCode: statusCode, lastError: null },
+      });
+    }
+  }
+  return db().webhookDelivery.findUniqueOrThrow({ where: { id } });
+}
+
+const noWebhookUrl = () => conflict("no_webhook_url", "This project has no webhook URL. Set one first.");

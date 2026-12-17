@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { RampSession, WebhookDelivery } from "@prisma/client";
 import { config } from "../config";
 import { decrypt, hmacHex } from "../lib/crypto";
-import { db } from "../lib/db";
+import { db, utc } from "../lib/db";
 import { conflict, notFound } from "../lib/errors";
 import { assertDeliverable, postPinned, resolveHost, type ResolveHost } from "../lib/webhook-target";
 import type { FetchLike } from "../stellar/horizon";
@@ -174,4 +174,34 @@ export async function sendTestEvent(projectId: string, livemode: boolean, networ
     data: { projectId, livemode, eventType: payload.type, payload, status: "FAILED", lastError: "Not sent." },
   });
   return resendDelivery(projectId, id, network);
+}
+
+/** One "resend all" queues this many at most, and spaces them out so a server that just recovered isn't flooded. */
+export const RESEND_ALL_LIMIT = 1000;
+const RESEND_SPACING_MS = 250;
+
+/** Failed deliveries worth resending: a failed test event has nothing to catch up on. */
+export const failedDeliveries = (projectId: string, livemode: boolean) => ({ projectId, livemode, status: "FAILED" as const, sessionId: { not: null } });
+
+/**
+ * Queues the project's failed deliveries for the worker, oldest first. They
+ * keep their attempt count, so one that used up its retries gets one more try
+ * and, if that fails, is failed again. Returns how many were queued and how
+ * many are still failed.
+ */
+export async function resendFailed(projectId: string, livemode: boolean): Promise<{ queued: number; remaining: number }> {
+  const project = await db().project.findUniqueOrThrow({ where: { id: projectId }, select: { webhookUrl: true } });
+  if (!project.webhookUrl) throw noWebhookUrl();
+  const now = utc(new Date());
+  const queued = await db().$executeRaw`
+    UPDATE webhook_deliveries d
+    SET status = 'PENDING', resent_at = ${now}, next_attempt_at = ${now} + f.n * ${RESEND_SPACING_MS}::int * interval '1 millisecond'
+    FROM (
+      SELECT id, row_number() OVER (ORDER BY created_at, id) AS n
+      FROM webhook_deliveries
+      WHERE project_id = ${projectId} AND livemode = ${livemode} AND status = 'FAILED' AND session_id IS NOT NULL
+      ORDER BY created_at, id LIMIT ${RESEND_ALL_LIMIT}
+    ) f
+    WHERE d.id = f.id AND d.status = 'FAILED'`;
+  return { queued, remaining: await db().webhookDelivery.count({ where: failedDeliveries(projectId, livemode) }) };
 }

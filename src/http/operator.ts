@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { config } from "../config";
 import { FAILURE_KINDS, failureKind } from "../domain/failures";
 import { OUTCOMES, outcomeOf } from "../domain/outcome";
 import type { Stuck } from "../domain/stuck";
@@ -10,14 +11,17 @@ import { recheckSession } from "../engine/operator/recheck";
 import type { Scope } from "../engine/operator/scope";
 import { findSessions } from "../engine/operator/search";
 import { stuckSessions } from "../engine/operator/stuck";
-import { serializeSession } from "../engine/serialize";
+import { findDeliveries } from "../engine/operator/webhooks";
+import { ownDelivery, resendDelivery, resendFailed, sendTestEvent } from "../engine/outbound";
+import { serializeDelivery, serializeSession } from "../engine/serialize";
 import { requireUser } from "./auth";
 import { ownedProject } from "./owned-project";
 
 /**
  * The operator's side of the dashboard: how a project's ramps are doing, which
- * ones need a look, and what happened to any one of them. Read-only, apart from
- * asking the provider again.
+ * ones need a look, what happened to any one of them, and what the project's
+ * server was told. Read-only, apart from asking the provider again and
+ * resending webhooks.
  */
 
 const projectParams = z.object({ id: z.string().uuid() });
@@ -33,6 +37,16 @@ const sessionsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
   starting_after: z.string().uuid().optional(),
 });
+const deliveryParams = projectParams.extend({ deliveryId: z.string().uuid() });
+const deliveriesQuery = z.object({
+  mode,
+  status: z.enum(["PENDING", "DELIVERED", "FAILED"]).optional(),
+  search: z.string().trim().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  starting_after: z.string().uuid().optional(),
+});
+/** Sending is for one mode, and named: there is no default to send to the wrong one by. */
+const sendBody = z.object({ mode: z.enum(["live", "test"]) }).strict();
 
 const serializeStuck = (s: Stuck) => ({ kind: s.kind, severity: s.severity, since: s.since.toISOString(), title: s.title, advice: s.advice });
 const serializeEntry = (e: TimelineEntry) => ({ at: e.at.toISOString(), kind: e.kind, title: e.title, detail: e.detail, tone: e.tone });
@@ -119,5 +133,49 @@ export function operatorRoutes(app: FastifyInstance) {
     await ownedProject(user.id, id);
     await recheckSession(id, sessionId);
     return inspect(id, sessionId);
+  });
+
+  // ---------------------------------------------------------------- webhooks to the project's server
+  app.get("/v1/dashboard/projects/:id/webhooks", async (request) => {
+    const q = deliveriesQuery.parse(request.query);
+    const { rows, hasMore, failed } = await findDeliveries(await scopeOf(request, q.mode), {
+      status: q.status,
+      search: q.search,
+      limit: q.limit,
+      startingAfter: q.starting_after,
+    });
+    return { object: "list", data: rows.map((d) => serializeDelivery(d)), has_more: hasMore, failed };
+  });
+
+  app.get("/v1/dashboard/projects/:id/webhooks/:deliveryId", async (request) => {
+    const { user } = await requireUser(request);
+    const { id, deliveryId } = deliveryParams.parse(request.params);
+    await ownedProject(user.id, id);
+    return serializeDelivery(await ownDelivery(id, deliveryId), { payload: true });
+  });
+
+  // These make Rampart call a server of the user's choosing on demand, so they get a lower limit than reading.
+  const sendLimit =
+    config().RATE_LIMIT_PER_MINUTE > 0
+      ? { config: { rateLimit: { max: Math.min(30, config().RATE_LIMIT_PER_MINUTE), timeWindow: "1 minute", keyGenerator: (r: FastifyRequest) => `webhooks:${r.ip}` } } }
+      : {};
+
+  app.post("/v1/dashboard/projects/:id/webhooks/test", sendLimit, async (request, reply) => {
+    const { mode: m } = sendBody.parse(request.body);
+    const { projectId, livemode } = await scopeOf(request, m);
+    return reply.status(201).send(serializeDelivery(await sendTestEvent(projectId, livemode), { payload: true }));
+  });
+
+  app.post("/v1/dashboard/projects/:id/webhooks/resend-failed", sendLimit, async (request) => {
+    const { mode: m } = sendBody.parse(request.body);
+    const { projectId, livemode } = await scopeOf(request, m);
+    return { object: "webhook_resend", ...(await resendFailed(projectId, livemode)) };
+  });
+
+  app.post("/v1/dashboard/projects/:id/webhooks/:deliveryId/resend", sendLimit, async (request) => {
+    const { user } = await requireUser(request);
+    const { id, deliveryId } = deliveryParams.parse(request.params);
+    await ownedProject(user.id, id);
+    return serializeDelivery(await resendDelivery(id, deliveryId), { payload: true });
   });
 }

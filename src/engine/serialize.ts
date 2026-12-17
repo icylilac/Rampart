@@ -1,4 +1,4 @@
-import type { Prisma, RampSession, SessionTransition } from "@prisma/client";
+import type { Prisma, RampSession, SessionTransition, WebhookDelivery } from "@prisma/client";
 import type { NextAction } from "../providers/types";
 import type { SandboxMeta } from "../providers/sandbox";
 import type { Sep31Meta } from "../providers/anchor";
@@ -94,5 +94,26 @@ export function serializeTransition(t: SessionTransition) {
     source: t.source,
     detail: t.detail,
     at: t.createdAt.toISOString(),
+  };
+}
+
+/** A webhook to the project's server, as its log shows it. */
+export function serializeDelivery(d: WebhookDelivery, opts: { payload?: boolean } = {}) {
+  return {
+    id: d.id,
+    object: "webhook_delivery" as const,
+    event_id: (d.payload as { id?: string } | null)?.id ?? null,
+    type: d.eventType,
+    livemode: d.livemode,
+    session_id: d.sessionId,
+    status: d.status,
+    attempts: d.attempts,
+    last_status_code: d.lastStatusCode,
+    last_error: d.lastError,
+    next_attempt_at: d.status === "PENDING" ? iso(d.nextAttemptAt) : null,
+    created_at: iso(d.createdAt),
+    delivered_at: iso(d.deliveredAt),
+    resent_at: iso(d.resentAt),
+    ...(opts.payload ? { payload: d.payload } : {}),
   };
 }

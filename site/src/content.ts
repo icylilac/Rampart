@@ -71,6 +71,7 @@ const final = await runner.start();`,
     req.headers["rampart-signature"],
     process.env.RAMP_WEBHOOK_SECRET,
   );
+  if (event.type === "webhook.test") return res.sendStatus(200);
   const s = event.data.object;
   if (s.status === "COMPLETED" && s.onchain_verified) {
     fulfil(s.external_reference, s.receipt);

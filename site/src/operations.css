@@ -132,6 +132,24 @@
 .ops-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .ops-ext { text-decoration: underline; text-underline-offset: 3px; }
 
+/* Webhook log */
+.dash main > .ops-block + .ops-block { border-top: 0; }
+.hook-filters { grid-template-columns: auto 1fr auto; }
+.hook-all { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; font-size: 14px; }
+.hook { border-top: 1px solid var(--line); font-size: 14px; }
+.hook:first-child { border-top: 0; }
+.hook-row { display: grid; grid-template-columns: 140px 1fr auto auto; gap: 16px; align-items: center; padding: 12px 16px; }
+.hook-open { justify-self: start; padding: 0; text-align: left; overflow-wrap: anywhere; }
+.hook-open:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.hook-open strong { font-weight: 500; }
+.hook-open::before { content: "+"; display: inline-block; width: 16px; font-family: var(--mono); color: var(--muted); }
+.hook-open[aria-expanded="true"]::before { content: "−"; }
+.hook-story { font-size: 13px; }
+.hook .hook-said { padding: 0 16px 12px; }
+.hook .hook-said:empty { display: none; }
+.hook-sent { display: grid; gap: 10px; padding: 14px 16px; min-width: 0; background: var(--soft); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.hook-sent pre { margin: 0; padding: 14px; max-height: 420px; overflow: auto; background: #fff; border: 1px solid var(--line); font: 12.5px/1.6 var(--mono); overflow-wrap: normal; }
+
 @media (max-width: 1240px) {
   .ops-pair { grid-template-columns: 1fr; }
   .ops-pair > .box + .box { border-left: 1px solid var(--line); border-top: 0; }
@@ -147,6 +165,10 @@
   .ops-filters .ops-find { grid-column: 1 / -1; grid-row: 2; }
   .ops-filters .btn { grid-column: 1 / -1; }
   .ops-stuck li { grid-template-columns: 1fr; gap: 8px; }
+  .hook-row { grid-template-columns: 1fr auto; gap: 8px 12px; }
+  .hook-row .ramp-what { grid-column: 1 / -1; grid-row: 2; }
+  .hook-row .ramp-when { grid-row: 1; grid-column: 2; }
+  .hook-row .btn { grid-column: 1 / -1; justify-self: start; }
   .ops-flag { justify-self: start; }
   .ops-details > div { grid-template-columns: 1fr; gap: 0; }
   .ops-plot { gap: 6px; }

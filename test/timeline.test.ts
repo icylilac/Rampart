@@ -30,6 +30,7 @@ const delivery = (over: Partial<TimelineFacts["deliveries"][number]>) => ({
   deliveredAt: at(22),
   lastStatusCode: 200,
   lastError: null,
+  resentAt: null,
   ...over,
 });
 
@@ -78,5 +79,14 @@ describe("buildTimeline", () => {
     const sp = { status: "CONFIRMED", confirmedAt: at(3), createAccount: true, assetCode: "USDC" };
     expect(buildTimeline(facts({ sponsorships: [sp] }))[1]).toMatchObject({ detail: "Paid for its account and USDC trustline" });
     expect(buildTimeline(facts({ sponsorships: [{ ...sp, status: "FAILED" }] })).some((e) => e.kind === "sponsorship")).toBe(false);
+  });
+
+  it("tells a webhook resent after it arrived from one that only arrived when resent", () => {
+    const hooks = (over: Parameters<typeof delivery>[0]) => buildTimeline(facts({ deliveries: [delivery(over)] })).filter((e) => e.kind === "webhook");
+    expect(hooks({ attempts: 10, resentAt: at(50), deliveredAt: at(51) })).toMatchObject([{ at: at(51), detail: "After 10 tries, the last one resent by hand" }]);
+    expect(hooks({ attempts: 2, deliveredAt: at(22), resentAt: at(50), lastError: "HTTP 500" })).toMatchObject([
+      { at: at(22), title: "Your server was notified", detail: null },
+      { at: at(50), title: "Webhook sent to your server again", detail: "HTTP 500. It had already arrived once." },
+    ]);
   });
 });

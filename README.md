@@ -48,6 +48,7 @@ to the end, verifies the result on Stellar and writes a public receipt.
 | **Verified deliveries** | Every "completed" is checked on Stellar: transaction, destination, asset, amount and memo. |
 | **Public receipts** | Verified deliveries are recorded in a Soroban contract that anyone can check. |
 | **Operations dashboard** | Success rates, why ramps fail, which ones are stuck and what to do, and a timeline of everything that happened to each. |
+| **Webhook log** | Every webhook to your server with its payload and the answer it got. Resend one or all failed, or send a test event. |
 | **Non-custodial** | Rampart never holds keys or funds. Wallets sign; Rampart builds and checks. |
 
 ## How it works
@@ -216,9 +217,9 @@ customer ids (`session.payout`), which skip the forms on the next payout.
   onboarding, SEP-38 quotes (firm quotes confirmed with the anchor before
   their `quote_id` goes into SEP-24) and route comparison across anchors,
   Stripe, MoonPay and Transak, and SEP-31 cross-border payouts (sender and
-  receiver passed through SEP-12, firm quotes, payout corridors), and the
-  operations dashboard.
-- **Next:** SEP-6 quotes, a webhook log with resend and mainnet receipts.
+  receiver passed through SEP-12, firm quotes, payout corridors), the
+  operations dashboard, and a webhook log with resend.
+- **Next:** SEP-6 quotes and mainnet receipts.
 
 ## Compliance
 

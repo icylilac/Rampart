@@ -16,7 +16,7 @@ export type TimelineFacts = {
   session: RampSession;
   transitions: SessionTransition[];
   events: { type: string; receivedAt: Date }[];
-  deliveries: { status: "PENDING" | "DELIVERED" | "FAILED"; attempts: number; createdAt: Date; deliveredAt: Date | null; lastStatusCode: number | null; lastError: string | null }[];
+  deliveries: { status: "PENDING" | "DELIVERED" | "FAILED"; attempts: number; createdAt: Date; deliveredAt: Date | null; lastStatusCode: number | null; lastError: string | null; resentAt: Date | null }[];
   sponsorships: { status: string; confirmedAt: Date | null; createAccount: boolean; assetCode: string }[];
 };
 
@@ -84,9 +84,12 @@ export function buildTimeline(f: TimelineFacts): TimelineEntry[] {
 
   for (const d of f.deliveries) {
     const tries = `${d.attempts} ${d.attempts === 1 ? "try" : "tries"}`;
-    if (d.status === "DELIVERED") out.push({ at: d.deliveredAt ?? d.createdAt, kind: "webhook", title: "Your server was notified", detail: d.attempts > 1 ? `After ${tries}` : null, tone: "plain" });
+    // Resent after it had arrived: the tries no longer say how long arriving took, and an error is the resend's.
+    const again = d.status === "DELIVERED" && d.resentAt && d.deliveredAt && d.resentAt > d.deliveredAt ? d.resentAt : null;
+    if (d.status === "DELIVERED") out.push({ at: d.deliveredAt ?? d.createdAt, kind: "webhook", title: "Your server was notified", detail: d.attempts > 1 && !again ? `After ${tries}${d.resentAt ? ", the last one resent by hand" : ""}` : null, tone: "plain" });
     else if (d.status === "FAILED") out.push({ at: d.createdAt, kind: "webhook", title: "Your server never got this webhook", detail: [d.lastError, tries].filter(Boolean).join(" · "), tone: "bad" });
     else if (d.attempts > 0) out.push({ at: d.createdAt, kind: "webhook", title: "Webhook to your server is being retried", detail: [d.lastError, tries].filter(Boolean).join(" · "), tone: "wait" });
+    if (again) out.push({ at: again, kind: "webhook", title: "Webhook sent to your server again", detail: d.lastError && `${d.lastError}. It had already arrived once.`, tone: "plain" });
   }
 
   return out.sort((a, b) => a.at.getTime() - b.at.getTime() || ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));

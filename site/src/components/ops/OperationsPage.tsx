@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { Project, User } from "../../lib/api";
-import { useDashboard, type Mode, type Overview } from "../../lib/operator";
+import { useDashboard, webhooksPath, type Mode, type Overview } from "../../lib/operator";
 import { Link, navigate, useLocation } from "../../lib/router";
 import { DashFooter, DashNav } from "../Dashboard";
 import { DailyChart } from "./DailyChart";
@@ -61,6 +61,7 @@ export function OperationsPage({ projectId }: { projectId: string }) {
             <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => setRefresh((n) => n + 1)}>
               {busy ? "Refreshing…" : "Refresh"}
             </button>
+            <Link className="link-btn" to={webhooksPath(projectId, { mode })}>Webhook log</Link>
           </div>
         </section>
 
@@ -84,7 +85,7 @@ export function OperationsPage({ projectId }: { projectId: string }) {
             <section className="box ops-block">
               <h2>Ramps per day</h2>
               {o.total > 0 ? <DailyChart days={o.daily} /> : <p className="muted ops-calm">No {mode} ramps in the last {o.days} days.</p>}
-              <Totals overview={o} />
+              <Totals overview={o} projectId={projectId} />
             </section>
             <div className="ops-pair">
               <section className="box ops-block">

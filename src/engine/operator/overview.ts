@@ -1,7 +1,7 @@
 import { Prisma, type Provider, type SessionStatus } from "@prisma/client";
 import { FAILURE_KINDS, failureKind, type FailureKind } from "../../domain/failures";
 import { noOutcomes, type Outcome, type OutcomeCounts, successRate } from "../../domain/outcome";
-import { db } from "../../lib/db";
+import { db, utc } from "../../lib/db";
 import { DAY, type Scope } from "./scope";
 
 /** outcomeOf (src/domain/outcome.ts) for the database to count by. */
@@ -10,9 +10,6 @@ const OUTCOME_SQL = Prisma.sql`CASE
   WHEN status IN ('COMPLETED', 'FAILED', 'REFUNDED') THEN 'failed'
   WHEN status = 'EXPIRED' THEN 'abandoned'
   ELSE 'open' END`;
-
-/** Columns hold UTC without a zone. Compared with a plain Date, Postgres would shift it by the database's own time zone. */
-const utc = (d: Date) => Prisma.sql`(${d} AT TIME ZONE 'UTC')`;
 
 const inScope = (s: Scope, from: Date, to: Date) =>
   Prisma.sql`project_id = ${s.projectId} AND livemode = ${s.livemode} AND created_at >= ${utc(from)} AND created_at < ${utc(to)}`;

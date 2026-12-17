@@ -44,7 +44,7 @@ Errors are `RampartError` with the API's `code` (`preflight_failed`, `idempotenc
 
 ### Webhooks
 
-Rampart POSTs a `ramp_session.updated` event whenever a session changes, signed with your project's webhook secret. Verify it against the **raw** body:
+Rampart POSTs a `ramp_session.updated` event whenever a session changes, signed with your project's webhook secret. The dashboard can also send a `webhook.test` event to check your endpoint. Verify events against the **raw** body, and check `type`:
 
 ```ts
 import express from "express";
@@ -53,14 +53,18 @@ import { Rampart, RampartSignatureError } from "@rampart/sdk";
 app.post("/hooks/ramp", express.raw({ type: "application/json" }), (req, res) => {
   try {
     const event = Rampart.webhooks.constructEvent(req.body, req.header("Rampart-Signature"), process.env.RAMPART_WEBHOOK_SECRET!);
-    const session = event.data.object;
-    if (session.status === "COMPLETED" && session.onchain_verified) fulfil(session.external_reference);
+    if (event.type === "ramp_session.updated") {
+      const session = event.data.object;
+      if (session.status === "COMPLETED" && session.onchain_verified) fulfil(session.external_reference);
+    }
     res.sendStatus(200);
   } catch (e) {
     res.sendStatus(e instanceof RampartSignatureError ? 400 : 500);
   }
 });
 ```
+
+An event can reach you more than once: a retry, or a resend from the dashboard. It keeps its `id` (also in the `Rampart-Event-Id` header) and the session as it was at the time, so skip ids you have already handled, and call `sessions.retrieve(id)` if you need the session as it is now.
 
 Treat a session as delivered only when `onchain_verified` is `true`: Rampart checks the delivery on Stellar instead of trusting the provider's "completed".
 

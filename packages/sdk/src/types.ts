@@ -437,15 +437,19 @@ export type ProvidersResponse = {
 
 export type AdvanceResult = { advanced: boolean; reason: "waiting_for_payment" | "scenario_finished" | null; session: RampSession };
 
-/** The event Rampart POSTs to your webhook endpoint. */
-export type WebhookEvent = {
-  id: string;
-  object: "event";
-  type: "ramp_session.updated";
-  created: number;
-  livemode: boolean;
-  data: { object: RampSession };
+type WebhookEventBase = { id: string; object: "event"; created: number; livemode: boolean };
+
+/** A session changed. */
+export type SessionUpdatedEvent = WebhookEventBase & { type: "ramp_session.updated"; data: { object: RampSession } };
+
+/** Sent from the dashboard to check your endpoint. There is no ramp behind it: answer 2xx and do nothing. */
+export type WebhookTestEvent = WebhookEventBase & {
+  type: "webhook.test";
+  data: { object: { object: "webhook_test"; project_id: string; message: string } };
 };
+
+/** The event Rampart POSTs to your webhook endpoint. Check `type` before reading `data`. */
+export type WebhookEvent = SessionUpdatedEvent | WebhookTestEvent;
 
 /** One asset an anchor pays out over SEP-31 (GET /v1/payouts/corridors). */
 export type PayoutCorridor = {

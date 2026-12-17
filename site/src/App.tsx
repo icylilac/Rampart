@@ -6,6 +6,7 @@ import { DashboardPage } from "./components/Dashboard";
 import { Icon } from "./components/Icon";
 import { OperationsPage } from "./components/ops/OperationsPage";
 import { RampPage } from "./components/ops/RampPage";
+import { WebhooksPage } from "./components/ops/WebhooksPage";
 import { RampVisual } from "./components/RampVisual";
 import { SessionLog } from "./components/SessionLog";
 import { CONTRACT, CONTRACT_URL, EXAMPLE_RECEIPT_SESSION, FAILURES, GITHUB, PROVIDERS } from "./content";
@@ -46,8 +47,8 @@ const TITLES: Record<string, string> = {
   "/receipts": "Receipts explorer · Rampart",
 };
 
-/** A project's operations, and one of its ramps. */
-const OPS_PATH = /^\/dashboard\/projects\/([0-9a-f-]{36})(?:\/ramps\/([0-9a-f-]{36}))?$/;
+/** A project's operations, one of its ramps, and the webhooks sent to its server. */
+const OPS_PATH = /^\/dashboard\/projects\/([0-9a-f-]{36})(?:\/ramps\/([0-9a-f-]{36})|\/(webhooks))?$/;
 
 /** Routes: the landing page, sign-in, sign-up, the dashboard and its operations pages, the receipts explorer and the public receipt page. */
 export function App() {
@@ -78,6 +79,7 @@ export function App() {
   if (path === "/auth/reset") return <ResetPasswordPage />;
   if (path === "/dashboard") return <DashboardPage />;
   const ops = OPS_PATH.exec(path);
+  if (ops?.[3]) return <WebhooksPage key={ops[1]} projectId={ops[1]!} />;
   if (ops) return ops[2] ? <RampPage key={ops[2]} projectId={ops[1]!} sessionId={ops[2]} /> : <OperationsPage key={ops[1]} projectId={ops[1]!} />;
   if (path === "/account") return <AccountPage />;
   // Public: anyone can check a receipt, signed in or not.

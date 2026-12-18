@@ -63,6 +63,8 @@ export type ApiKey = { id: string; mode: "live" | "test"; prefix: string; create
 export type RampStatus = "CREATED" | "AWAITING_USER" | "AWAITING_PAYMENT" | "PROCESSING" | "COMPLETED" | "FAILED" | "EXPIRED" | "REFUNDED";
 export type RampSession = {
   id: string;
+  /** Set while the ramp is flagged as stuck. */
+  stuck?: { kind: string; alerted_at: string | null } | null;
   livemode: boolean;
   direction: "ON" | "OFF";
   provider: string;
@@ -85,4 +87,4 @@ export type RampSession = {
   completed_at: string | null;
   expires_at: string;
 };
-export type Project = { id: string; name: string; webhook_url: string | null; created_at: string; api_keys: ApiKey[] };
+export type Project = { id: string; name: string; webhook_url: string | null; alert_email: string | null; created_at: string; api_keys: ApiKey[] };

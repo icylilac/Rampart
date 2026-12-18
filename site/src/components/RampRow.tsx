@@ -37,6 +37,7 @@ export function RampRow({ projectId, session: s }: { projectId: string; session:
           {s.sandbox ? ` · ${s.sandbox.scenario.replace(/_/g, " ")}` : ""}
           {s.onchain_verified ? " · verified on Stellar" : ""}
         </span>
+        {s.stuck && <span className="ramp-fail" title={`Flagged ${s.stuck.alerted_at ?? ""}`}>Stuck: {s.stuck.kind.replace(/_/g, " ")}</span>}
         {s.onchain_verified === false && <span className="ramp-fail">Not found on Stellar</span>}
         {s.failure_reason && <span className="ramp-fail">{s.failure_reason}</span>}
         <ReceiptLink session={s} />

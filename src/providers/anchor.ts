@@ -527,15 +527,30 @@ export class AnchorProvider implements RampProvider {
    * for the wallet to sign. An anchor that wants customer information first
    * (SEP-12) answers 403, and the session asks for it.
    */
-  async sep6Request(anchor: AnchorInfo, session: SessionContext, token: string): Promise<StatusUpdate> {
+  async sep6Request(anchor: AnchorInfo, session: SessionContext, token: string, exchange?: Sep6Exchange): Promise<StatusUpdate> {
     if (!anchor.sep6Server) throw upstream("anchor_not_sep6", `${anchor.domain} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
-    const q = new URLSearchParams({ asset_code: sep24Code(session.assetCode), account: session.walletAddress, lang: "en" });
-    if (session.cryptoAmount) q.set("amount", session.cryptoAmount.toString());
+    let endpoint: string = kind;
+    let q: URLSearchParams;
+    if (exchange) {
+      // SEP-6 with a SEP-38 quote: the exchange endpoints, with amount in the source asset equal to the quote's sell_amount.
+      endpoint = `${kind}-exchange`;
+      q = new URLSearchParams({
+        source_asset: exchange.sourceAsset,
+        destination_asset: exchange.destinationAsset,
+        amount: exchange.amount,
+        quote_id: exchange.quoteId,
+        account: session.walletAddress,
+        lang: "en",
+      });
+    } else {
+      q = new URLSearchParams({ asset_code: sep24Code(session.assetCode), account: session.walletAddress, lang: "en" });
+      if (session.cryptoAmount) q.set("amount", session.cryptoAmount.toString());
+    }
     if (kind === "deposit") q.set("claimable_balance_supported", "true");
-    else q.set("type", await this.sep6WithdrawType(anchor, session.assetCode));
+    else q.set("type", await this.sep6WithdrawType(anchor, session.assetCode, exchange ? "withdraw-exchange" : "withdraw"));
 
-    const res = await this.fetchImpl(`${anchor.sep6Server}/${kind}?${q}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await this.fetchImpl(`${anchor.sep6Server}/${endpoint}?${q}`, { headers: { Authorization: `Bearer ${token}` } });
     const body = (await res.json().catch(() => ({}))) as Sep6Response;
     if (res.status === 403 && (body.type === "non_interactive_customer_info_needed" || body.type === "customer_info_status")) {
       return customerInfoUpdate(body, anchor.domain);
@@ -557,12 +572,14 @@ export class AnchorProvider implements RampProvider {
         },
       };
     }
-    if (!body.account_id || !session.cryptoAmount) throw upstream("anchor_withdraw_incomplete", "The anchor did not provide a withdraw account.");
+    // With a quote, the wallet pays exactly the quote's sell_amount of the Stellar asset.
+    const amountIn = exchange ? exchange.amount : session.cryptoAmount?.toString();
+    if (!body.account_id || !amountIn) throw upstream("anchor_withdraw_incomplete", "The anchor did not provide a withdraw account.");
     const tx: Sep24Transaction = {
       id: body.id,
       kind: "withdrawal",
       status: "pending_user_transfer_start",
-      amount_in: session.cryptoAmount.toString(),
+      amount_in: amountIn,
       withdraw_anchor_account: body.account_id,
       withdraw_memo: body.memo,
       withdraw_memo_type: body.memo_type,
@@ -1024,6 +1041,14 @@ export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Met
 }
 
 /** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
+/**
+ * A SEP-6 request made with a firm SEP-38 quote: kept in the session's
+ * metadata so that asking again (after KYC, or on refresh) sends the same
+ * quote. Assets are as SEP-6 exchange endpoints take them: the Stellar asset
+ * by code, the fiat side as an iso4217: identifier.
+ */
+export type Sep6Exchange = { quoteId: string; sourceAsset: string; destinationAsset: string; amount: string; expiresAt: string | null };
+
 /** SEP-6 GET /info: per asset, whether each operation is enabled (and, for withdrawals, its types). */
 export type Sep6Info = Partial<
   Record<"deposit" | "withdraw" | "deposit-exchange" | "withdraw-exchange", Record<string, { enabled?: boolean; types?: Record<string, unknown> }>>

@@ -113,6 +113,12 @@ export type QuotePair = {
   buy_asset: AssetId;
   quote_id_supported: boolean;
   note: string | null;
+  /**
+   * Anchors only: whether a quote can go to the anchor's SEP-6
+   * deposit-exchange or withdraw-exchange, for sessions with anchor_flow sep6
+   * (`quote_id_supported` and `note` are about SEP-24).
+   */
+  sep6?: { quote_id_supported: boolean; note: string | null };
 };
 
 /** ON when fiat is sold for a Stellar asset, OFF when a Stellar asset is sold for fiat; null otherwise. */

@@ -204,12 +204,14 @@ export class AnchorProvider implements RampProvider {
    * The pairs this anchor quotes that Rampart can ramp: each Stellar asset
    * sessions take (USDC, XLM) that its SEP-38 /info lists, against each fiat
    * currency it lists, both ways; with whether a quote for the pair can go
-   * into SEP-24 as quote_id, read from its SEP-24 /info.
+   * into SEP-24 as quote_id, read from its SEP-24 /info, and into SEP-6's
+   * exchange endpoints, read from its SEP-6 /info.
    */
   async quotePairs(domain: string): Promise<QuotePair[]> {
     const anchor = await this.discover(domain);
     const info = await this.quoteClient(anchor).info();
     const sep24 = await this.sep24Info(anchor);
+    const sep6 = anchor.sep6Server ? await this.sep6Info(anchor) : null;
     const listed = new Set(info.assets.map((a) => a.asset));
     const fiat = info.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code);
     const pairs: QuotePair[] = [];
@@ -221,7 +223,23 @@ export class AnchorProvider implements RampProvider {
           const kind = direction === "ON" ? "deposit" : "withdraw";
           const [sell_asset, buy_asset] = direction === "ON" ? [fiatAssetId(currency), crypto] : [crypto, fiatAssetId(currency)];
           const note = sep24 ? sep24QuoteRefusal(sep24, anchor.domain, kind, code) : `Could not read ${anchor.domain}'s SEP-24 /info.`;
-          pairs.push({ provider: "ANCHOR", anchor_domain: anchor.domain, direction, asset: code, fiat_currency: currency, sell_asset, buy_asset, quote_id_supported: note === null, note });
+          const sep6Note = !anchor.sep6Server
+            ? `${anchor.domain} publishes no SEP-6 transfer server.`
+            : sep6
+              ? sep6QuoteRefusal(sep6, anchor.domain, kind, code)
+              : `Could not read ${anchor.domain}'s SEP-6 /info.`;
+          pairs.push({
+            provider: "ANCHOR",
+            anchor_domain: anchor.domain,
+            direction,
+            asset: code,
+            fiat_currency: currency,
+            sell_asset,
+            buy_asset,
+            quote_id_supported: note === null,
+            note,
+            sep6: { quote_id_supported: sep6Note === null, note: sep6Note },
+          });
         }
       }
     }

@@ -191,3 +191,56 @@ describe("anchor_flow", () => {
     expect(session.anchor_flow).toBe("sep24");
   });
 });
+
+type Quoted = Session & { quote?: { status: string; type: string; sep24_quote_id: string | null; note: string | null } };
+
+/** Lists the session's quotes, binds the anchor's, and returns it. */
+async function bindAnchorQuote(sessionId: string) {
+  const listed = await app.inject({ method: "GET", url: `/v1/quotes?${new URLSearchParams({ session_id: sessionId })}`, headers: auth() });
+  expect(listed.statusCode).toBe(200);
+  const q = (listed.json() as { data: { id: string; provider: string; sell_amount: string; buy_amount: string }[] }).data.find((x) => x.provider === "ANCHOR")!;
+  expect(q).toBeDefined();
+  const selected = await app.inject({ method: "POST", url: `/v1/sessions/${sessionId}/quote`, headers: auth(), payload: { quote: q } });
+  expect(selected.statusCode).toBe(200);
+  return q;
+}
+
+describe("SEP-6 with a bound quote", () => {
+  it("makes the quote firm with context sep6 and sends it to deposit-exchange", async () => {
+    const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+    await bindAnchorQuote(session.id);
+    const { status, body } = await signIn(wallet, session);
+    expect(status).toBe(200);
+
+    const asked = anchor.state.quoteRequests.at(-1)!;
+    expect(asked).toMatchObject({ sell_asset: "iso4217:USD", buy_amount: "25", context: "sep6" });
+    const firm = [...anchor.state.issued.values()].at(-1)!;
+    const sent = anchor.state.sep6Requests.at(-1)!;
+    // SEP-6: amount is in the source asset and equals the quote's sell_amount (written canonically).
+    expect(Number(sent.query.amount)).toBe(Number(firm.sell_amount));
+    expect(sent).toEqual({
+      kind: "deposit-exchange",
+      query: {
+        source_asset: "iso4217:USD",
+        destination_asset: "USDC",
+        amount: sent.query.amount,
+        quote_id: firm.id,
+        account: wallet.publicKey(),
+        lang: "en",
+        claimable_balance_supported: "true",
+      },
+    });
+    expect(body.status).toBe("AWAITING_PAYMENT");
+    expect(body.next_action.type).toBe("deposit_instructions");
+    expect((body as Quoted).quote).toMatchObject({ status: "USED", type: "firm", sep24_quote_id: firm.id, note: null });
+  });
+
+  it("checks the firm quote against the anchor's copy before sending it", async () => {
+    const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+    await bindAnchorQuote(session.id);
+    const reads = anchor.state.quoteReads.length;
+    await signIn(wallet, session);
+    const firm = [...anchor.state.issued.values()].at(-1)!;
+    expect(anchor.state.quoteReads.slice(reads)).toContain(firm.id);
+  });
+});

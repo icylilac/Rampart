@@ -617,7 +617,7 @@ export class AnchorProvider implements RampProvider {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       throw badRequest("anchor_customer_rejected", body.error ?? `${meta.anchor.domain} refused the customer information (HTTP ${res.status}).`);
     }
-    return this.sep6Request(meta.anchor, session, token);
+    return this.sep6Request(meta.anchor, session, token, storedSep6Exchange(session));
   }
 
   // ------------------------------------------------------------------ SEP-31
@@ -914,7 +914,7 @@ export class AnchorProvider implements RampProvider {
     const sep6 = meta.anchorFlow === "sep6";
     // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
     if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
-      return this.sep6Request(meta.anchor, session, token);
+      return this.sep6Request(meta.anchor, session, token, storedSep6Exchange(session));
     }
     if (!session.providerRef) return null;
 
@@ -1060,6 +1060,12 @@ export function sep6ExchangeFor(session: Pick<SessionContext, "direction" | "ass
   return session.direction === "ON"
     ? { quoteId, sourceAsset: firm.sell_asset, destinationAsset: code, amount: firm.sell_amount, expiresAt: firm.expires_at }
     : { quoteId, sourceAsset: code, destinationAsset: firm.buy_asset, amount: firm.sell_amount, expiresAt: firm.expires_at };
+}
+
+/** The quoted SEP-6 request a session made at sign-in, if it made one. */
+export function storedSep6Exchange(session: Pick<SessionContext, "metadata">): Sep6Exchange | undefined {
+  const e = (session.metadata as { sep6Exchange?: Sep6Exchange } | null)?.sep6Exchange;
+  return e && typeof e.quoteId === "string" ? e : undefined;
 }
 
 /** SEP-6 GET /info: per asset, whether each operation is enabled (and, for withdrawals, its types). */

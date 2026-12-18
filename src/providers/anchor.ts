@@ -356,23 +356,34 @@ export class AnchorProvider implements RampProvider {
     const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
     const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
     if (!support.supported) return none(support.reason);
-    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(support.client, intent, token, anchor.domain);
+    return this.firmQuoteIn(support.client, intent, token, anchor.domain, "sep24");
+  }
+
+  /**
+   * The firm quote for a flow whose support was checked: the bound one when
+   * it is already firm, otherwise a new POST /quote with the flow's context,
+   * checked by `intent.accept` and confirmed against the anchor's own copy.
+   * Never throws: when there is no quote to pass, the outcome says why.
+   */
+  private async firmQuoteIn(client: Sep38Client, intent: QuoteIntent, token: string, domain: string, context: "sep6" | "sep24" | "sep31"): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, domain);
     let firm: NormalizedQuote;
     try {
-      const q = await support.client.createQuote(
-        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep24" },
+      const q = await client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context },
         token,
       );
-      firm = fromSep38Quote(q, anchor.domain);
+      firm = fromSep38Quote(q, domain);
     } catch (e) {
-      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+      return none(`${domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
     }
     try {
       intent.accept(firm);
     } catch (e) {
-      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+      return none(`${domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
     }
-    const unconfirmed = await this.confirmFirmQuote(support.client, firm, token, anchor.domain);
+    const unconfirmed = await this.confirmFirmQuote(client, firm, token, domain);
     if (unconfirmed) return none(unconfirmed);
     return { quoteId: firm.provider_quote_id, note: null, firm };
   }
@@ -708,25 +719,7 @@ export class AnchorProvider implements RampProvider {
     } catch (e) {
       return none(e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.`);
     }
-    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, anchor.domain);
-    let firm: NormalizedQuote;
-    try {
-      const q = await client.createQuote(
-        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep31" },
-        token,
-      );
-      firm = fromSep38Quote(q, anchor.domain);
-    } catch (e) {
-      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
-    }
-    try {
-      intent.accept(firm);
-    } catch (e) {
-      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
-    }
-    const unconfirmed = await this.confirmFirmQuote(client, firm, token, anchor.domain);
-    if (unconfirmed) return none(unconfirmed);
-    return { quoteId: firm.provider_quote_id, note: null, firm };
+    return this.firmQuoteIn(client, intent, token, anchor.domain, "sep31");
   }
 
   /**

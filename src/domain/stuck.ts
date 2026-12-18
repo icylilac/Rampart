@@ -24,6 +24,15 @@ export type StuckKind = "not_delivered_yet" | "unverified" | "receipt_failed" | 
 /** high: someone's money may be in limbo. */
 export type Severity = "high" | "low";
 
+/** Each kind's severity, as stuckReason gives it. */
+export const STUCK_SEVERITY: Record<StuckKind, Severity> = {
+  not_delivered_yet: "high",
+  unverified: "high",
+  receipt_failed: "low",
+  overdue: "low",
+  waiting_for_payment: "low",
+};
+
 export type Stuck = { kind: StuckKind; severity: Severity; since: Date; title: string; advice: string };
 
 export type StuckFacts = {

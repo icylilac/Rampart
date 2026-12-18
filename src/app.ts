@@ -21,6 +21,7 @@ import {
 import { requireApiKey, requireClientSecret } from "./http/auth";
 import { dashboardRoutes } from "./http/dashboard";
 import { sandboxCheckoutPage } from "./http/sandbox-page";
+import { projectMetrics, toPrometheus } from "./engine/metrics";
 import { reconcileOnce } from "./engine/reconciler";
 import { listWalletReceipts } from "./engine/receipts";
 import { safeEqual } from "./lib/crypto";
@@ -369,6 +370,18 @@ export function buildServer(): FastifyInstance {
         sponsoredOnboarding: b.sponsored_onboarding,
       });
       return reply.status(created ? 201 : 200).send(serializeSession(session, { clientSecret }));
+    });
+
+    // Counters for the API key's project and mode. Prometheus text by default,
+    // JSON with ?format=json or Accept: application/json.
+    app.get("/v1/metrics", async (request, reply) => {
+      const caller = await requireApiKey(request);
+      const metrics = await projectMetrics({ projectId: caller.project.id, livemode: caller.livemode });
+      const q = z.object({ format: z.enum(["prometheus", "json"]).optional() }).parse(request.query);
+      const json = q.format === "json" || (!q.format && /application\/json/.test(request.headers.accept ?? ""));
+      reply.header("Cache-Control", "no-store");
+      if (json) return { object: "metrics", livemode: caller.livemode, generated_at: new Date().toISOString(), metrics };
+      return reply.type("text/plain; version=0.0.4; charset=utf-8").send(toPrometheus(metrics));
     });
 
     app.get("/v1/sessions", async (request) => {

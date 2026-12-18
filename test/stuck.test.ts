@@ -61,3 +61,20 @@ describe("stuck ramps", () => {
     expect([waiting, recent, older].sort(byUrgency)).toEqual([older, recent, waiting]);
   });
 });
+
+describe("configurable thresholds", () => {
+  const now = new Date("2026-12-18T12:00:00Z");
+  const minutes = (m: number) => new Date(now.getTime() - m * 60_000);
+  const base = {
+    status: "PROCESSING" as const, provider: "STRIPE" as const, createdAt: minutes(500), expiresAt: minutes(400),
+    completedAt: null, onchainVerified: null, receiptError: null, statusSince: minutes(20),
+  };
+  const limits = { processing: 15 * 60_000, processingAnchor: 120 * 60_000, payment: 60 * 60_000, overdue: 5 * 60_000, unverified: 30 * 60_000 };
+
+  it("uses the limit given for each status", () => {
+    expect(stuckReason(base, now)).toBeNull(); // default: an hour
+    expect(stuckReason(base, now, limits)?.kind).toBe("not_delivered_yet");
+    expect(stuckReason({ ...base, provider: "ANCHOR" }, now, limits)).toBeNull();
+    expect(stuckReason({ ...base, status: "AWAITING_PAYMENT", statusSince: minutes(61) }, now, limits)?.kind).toBe("waiting_for_payment");
+  });
+});

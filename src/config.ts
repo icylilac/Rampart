@@ -85,6 +85,13 @@ const baseSchema = z.object({
   STUCK_AWAITING_PAYMENT_MINUTES: z.coerce.number().int().positive().optional(),
   STUCK_OVERDUE_MINUTES: z.coerce.number().int().positive().optional(),
   STUCK_UNVERIFIED_MINUTES: z.coerce.number().int().positive().optional(),
+  /**
+   * Email for stuck-ramp alerts, through Resend (resend.com). Set both to send
+   * them; unset, alerts still go out as webhooks and are logged as not emailed.
+   */
+  RESEND_API_KEY: optional,
+  /** The From address, e.g. "Rampart alerts <alerts@yourdomain>". Its domain must be verified with Resend. */
+  ALERT_EMAIL_FROM: optional,
   RECONCILE_INTERVAL_SECONDS: z.coerce.number().int().positive().default(30),
 
   STRIPE_SECRET_KEY: optional,

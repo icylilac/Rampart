@@ -244,3 +244,87 @@ describe("SEP-6 with a bound quote", () => {
     expect(anchor.state.quoteReads.slice(reads)).toContain(firm.id);
   });
 });
+
+describe("SEP-6 with a bound quote, beyond the deposit", () => {
+  it("sends a withdrawal's quote to withdraw-exchange, and the wallet pays the quote's sell_amount", async () => {
+    const { wallet, session } = await sep6Session({ direction: "OFF", fiat_currency: "USD", crypto_amount: 30 });
+    await bindAnchorQuote(session.id);
+    const { body } = await signIn(wallet, session);
+    const firm = [...anchor.state.issued.values()].at(-1)!;
+    expect(anchor.state.quoteRequests.at(-1)).toMatchObject({ sell_asset: "stellar:USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5", sell_amount: "30", buy_asset: "iso4217:USD", context: "sep6" });
+    expect(anchor.state.sep6Requests.at(-1)).toMatchObject({
+      kind: "withdraw-exchange",
+      query: { source_asset: "USDC", destination_asset: "iso4217:USD", amount: "30", quote_id: firm.id, type: "bank_account" },
+    });
+    expect(body.next_action).toMatchObject({ type: "sign_payment", destination: anchor.state.withdrawAccount, amount: "30", memo: "48151623" });
+  });
+
+  it("sends the same quote again once the anchor has the customer's KYC", async () => {
+    anchor.state.kyc = "needed";
+    const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+    await bindAnchorQuote(session.id);
+    const signed = await signIn(wallet, session);
+    expect(signed.body.next_action.type).toBe("provide_customer_info");
+    const firstAsk = anchor.state.sep6Requests.at(-1)!;
+    expect(firstAsk.kind).toBe("deposit-exchange");
+    const issued = anchor.state.quotesIssued;
+
+    const res = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/anchor/customer`, headers: auth(), payload: { fields: { first_name: "Ada" } } });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as Session).next_action.type).toBe("deposit_instructions");
+    expect(anchor.state.sep6Requests.at(-1)).toEqual(firstAsk);
+    expect(anchor.state.quotesIssued).toBe(issued);
+  });
+
+  it("stops the ramp when the quote expired while the anchor waited for KYC", async () => {
+    anchor.state.kyc = "needed";
+    const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+    await bindAnchorQuote(session.id);
+    await signIn(wallet, session);
+    const row = await db().rampSession.findUniqueOrThrow({ where: { id: session.id } });
+    const meta = row.metadata as { sep6Exchange: { expiresAt: string; quoteId: string } };
+    meta.sep6Exchange.expiresAt = new Date(Date.now() - 1000).toISOString();
+    await db().rampSession.update({ where: { id: session.id }, data: { metadata: meta } });
+
+    const asked = anchor.state.sep6Requests.length;
+    const res = await app.inject({ method: "POST", url: `/v1/sessions/${session.id}/anchor/customer`, headers: auth(), payload: { fields: { first_name: "Ada" } } });
+    expect(res.statusCode).toBe(200);
+    const done = res.json() as Session;
+    expect(done.status).toBe("FAILED");
+    expect(done.provider_status).toBe("quote_expired");
+    expect(done.failure_reason).toContain(meta.sep6Exchange.quoteId);
+    // The deposit wasn't asked for without the quote.
+    expect(anchor.state.sep6Requests.length).toBe(asked);
+  });
+
+  it("falls back to the plain deposit, and says why, when the anchor's SEP-6 /info offers no deposit-exchange", async () => {
+    const info = anchor.state.sep6Info;
+    anchor.state.sep6Info = { ...info, "deposit-exchange": {} };
+    try {
+      const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+      await bindAnchorQuote(session.id);
+      const { body } = await signIn(wallet, session);
+      expect(anchor.state.sep6Requests.at(-1)!.kind).toBe("deposit");
+      expect((body as Quoted).quote).toMatchObject({
+        status: "USED",
+        sep24_quote_id: null,
+        note: `${ANCHOR_DOMAIN}'s SEP-6 /info doesn't offer USDC for deposit-exchange, so a quote can't be sent.`,
+      });
+    } finally {
+      anchor.state.sep6Info = info;
+    }
+  });
+
+  it("refuses to pass on a firm quote the anchor's copy disagrees with", async () => {
+    anchor.state.readBack = (_id, issued) => ({ status: 200, body: { ...issued, sell_amount: "999" } });
+    try {
+      const { wallet, session } = await sep6Session({ fiat_currency: "USD" });
+      await bindAnchorQuote(session.id);
+      const { body } = await signIn(wallet, session);
+      expect(anchor.state.sep6Requests.at(-1)!.kind).toBe("deposit");
+      expect((body as Quoted).quote?.note).toMatch(/copy of its firm quote differs in .*sell_amount/);
+    } finally {
+      anchor.state.readBack = null;
+    }
+  });
+});

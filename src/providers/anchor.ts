@@ -255,6 +255,32 @@ export class AnchorProvider implements RampProvider {
     return { supported: true, client };
   }
 
+  /**
+   * Can this anchor take a SEP-38 quote over SEP-6? Quotes go through the
+   * separate deposit-exchange and withdraw-exchange endpoints, so the anchor's
+   * SEP-6 /info must have the asset enabled there, and its quote server must
+   * list the pair.
+   */
+  async sep6QuoteSupport(
+    anchor: AnchorInfo,
+    req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
+  ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
+    if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
+    const info = await this.sep6Info(anchor);
+    if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-6 /info.` };
+    const refusal = sep6QuoteRefusal(info, anchor.domain, req.kind, req.assetCode);
+    if (refusal) return { supported: false, reason: refusal };
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+        return { supported: false, reason: `${anchor.domain}'s quote server doesn't list ${req.sellAsset} → ${req.buyAsset}.` };
+      }
+    } catch (e) {
+      return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
+    }
+    return { supported: true, client };
+  }
+
   /** The anchor's SEP-24 /info, or null when it can't be read. */
   async sep24Info(anchor: AnchorInfo): Promise<Sep24Info | null> {
     const res = await this.fetchImpl(`${anchor.transferServer}/info`).catch(() => null);
@@ -1048,6 +1074,18 @@ export function sep24QuoteRefusal(info: Sep24Info, domain: string, kind: "deposi
   const entry = info[kind]?.[code];
   if (!entry?.enabled) return `${domain}'s SEP-24 /info doesn't offer ${code} for ${kind}.`;
   if (entry.quotes_supported === false) return `${domain}'s SEP-24 /info says ${code} ${kind}s don't take quotes.`;
+  return null;
+}
+
+/**
+ * Why this anchor's SEP-6 /info rules out a quote for the asset, or null
+ * when it allows one: the exchange endpoint for the direction must list the
+ * asset as enabled.
+ */
+export function sep6QuoteRefusal(info: Sep6Info, domain: string, kind: "deposit" | "withdraw", assetCode: string): string | null {
+  const code = sep24Code(assetCode);
+  const section = kind === "deposit" ? "deposit-exchange" : "withdraw-exchange";
+  if (!info[section]?.[code]?.enabled) return `${domain}'s SEP-6 /info doesn't offer ${code} for ${section}, so a quote can't be sent.`;
   return null;
 }
 

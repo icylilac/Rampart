@@ -470,12 +470,17 @@ export class AnchorProvider implements RampProvider {
     }
 
     if (meta.anchorFlow === "sep6") {
-      // SEP-6 has its own quote endpoints (deposit-exchange, withdraw-exchange); the bound quote isn't sent yet.
-      const quote: QuoteOutcome | undefined = opts.quote
-        ? { quoteId: null, note: "SEP-6 sessions don't pass a quote_id to the anchor yet: the quote stays indicative.", firm: null }
-        : undefined;
-      const update = await this.sep6Request(meta.anchor, session, auth.token);
-      return { ...update, secrets: { sep10Token: auth.token }, quote };
+      // A bound quote is made firm (context sep6) and sent through deposit-exchange or withdraw-exchange.
+      const kind = session.direction === "ON" ? "deposit" : "withdraw";
+      const quote = opts.quote ? await this.sep6FirmQuote(meta.anchor, kind, session.assetCode, auth.token, opts.quote) : undefined;
+      const exchange = quote?.quoteId && quote.firm ? sep6ExchangeFor(session, quote.quoteId, quote.firm) : undefined;
+      const update = await this.sep6Request(meta.anchor, session, auth.token, exchange);
+      return {
+        ...update,
+        ...(exchange ? { metadata: { ...update.metadata, sep6Exchange: exchange } } : {}),
+        secrets: { sep10Token: auth.token },
+        quote,
+      };
     }
 
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
@@ -1048,6 +1053,14 @@ export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Met
  * by code, the fiat side as an iso4217: identifier.
  */
 export type Sep6Exchange = { quoteId: string; sourceAsset: string; destinationAsset: string; amount: string; expiresAt: string | null };
+
+/** The SEP-6 exchange request for a firm quote: fiat in for a deposit, the Stellar asset in for a withdrawal. */
+export function sep6ExchangeFor(session: Pick<SessionContext, "direction" | "assetCode">, quoteId: string, firm: NormalizedQuote): Sep6Exchange {
+  const code = sep24Code(session.assetCode);
+  return session.direction === "ON"
+    ? { quoteId, sourceAsset: firm.sell_asset, destinationAsset: code, amount: firm.sell_amount, expiresAt: firm.expires_at }
+    : { quoteId, sourceAsset: code, destinationAsset: firm.buy_asset, amount: firm.sell_amount, expiresAt: firm.expires_at };
+}
 
 /** SEP-6 GET /info: per asset, whether each operation is enabled (and, for withdrawals, its types). */
 export type Sep6Info = Partial<

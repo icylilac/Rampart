@@ -1,10 +1,26 @@
-import type { Prisma, Provider, RampSession } from "@prisma/client";
+import type { Prisma, Provider, RampSession, SessionStatus } from "@prisma/client";
 import type { Outcome } from "../../domain/outcome";
 import { db } from "../../lib/db";
 import { badRequest } from "../../lib/errors";
 import { OPEN, type Scope } from "./scope";
 
-export type SessionFilter = { outcome?: Outcome; provider?: Provider; search?: string; limit: number; startingAfter?: string };
+export type SessionFilter = {
+  outcome?: Outcome;
+  /** The exact status, finer than an outcome. */
+  status?: SessionStatus;
+  provider?: Provider;
+  /** The end user's Stellar account (G...). */
+  wallet?: string;
+  /** Created at or after this time. */
+  from?: Date;
+  /** Created before this time. */
+  to?: Date;
+  /** Only ramps flagged as stuck right now. */
+  stuck?: boolean;
+  search?: string;
+  limit: number;
+  startingAfter?: string;
+};
 
 const OUTCOME_WHERE: Record<Outcome, Prisma.RampSessionWhereInput> = {
   delivered: { status: "COMPLETED", OR: [{ onchainVerified: null }, { onchainVerified: true }] },
@@ -27,7 +43,11 @@ function searchWhere(text: string): Prisma.RampSessionWhereInput {
 export async function findSessions(scope: Scope, f: SessionFilter): Promise<{ rows: RampSession[]; hasMore: boolean }> {
   const and: Prisma.RampSessionWhereInput[] = [scope];
   if (f.outcome) and.push(OUTCOME_WHERE[f.outcome]);
+  if (f.status) and.push({ status: f.status });
   if (f.provider) and.push({ provider: f.provider });
+  if (f.wallet) and.push({ walletAddress: f.wallet });
+  if (f.from || f.to) and.push({ createdAt: { ...(f.from ? { gte: f.from } : {}), ...(f.to ? { lt: f.to } : {}) } });
+  if (f.stuck) and.push({ stuckKind: { not: null } });
   if (f.search) and.push(searchWhere(f.search));
   if (f.startingAfter) {
     const cursor = await db().rampSession.findFirst({ where: { id: f.startingAfter, projectId: scope.projectId } });

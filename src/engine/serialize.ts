@@ -53,6 +53,8 @@ export function serializeSession(s: RampSession, opts: { clientSecret?: string }
     onchain_verified: s.onchainVerified,
     onchain_check: s.onchainCheck ?? null,
     failure_reason: s.failureReason,
+    /** Set while the ramp is flagged as stuck (see the ramp_session.stuck event); null otherwise. */
+    stuck: s.stuckKind ? { kind: s.stuckKind, alerted_at: iso(s.stuckAlertedAt) } : null,
     receipt: serializeReceipt(s),
     // The bound quote once used: the quote_id the anchor got, or why it got none.
     quote: meta.quote ?? null,

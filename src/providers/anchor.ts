@@ -840,11 +840,17 @@ export class AnchorProvider implements RampProvider {
     return { ...update, providerStatus: "pending_sender", metadata: { ...update.metadata, sep31: meta } };
   }
 
-  /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
-  private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
+  /** The anchor's SEP-6 /info, or null when it can't be read. */
+  async sep6Info(anchor: AnchorInfo): Promise<Sep6Info | null> {
+    if (!anchor.sep6Server) return null;
     const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);
-    const info = res?.ok ? ((await res.json().catch(() => null)) as { withdraw?: Record<string, { enabled?: boolean; types?: Record<string, unknown> }> } | null) : null;
-    const types = Object.keys(info?.withdraw?.[sep24Code(assetCode)]?.types ?? {});
+    return res?.ok ? ((await res.json().catch(() => null)) as Sep6Info | null) : null;
+  }
+
+  /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
+  private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string, section: "withdraw" | "withdraw-exchange" = "withdraw"): Promise<string> {
+    const info = await this.sep6Info(anchor);
+    const types = Object.keys(info?.[section]?.[sep24Code(assetCode)]?.types ?? {});
     return types.includes("bank_account") ? "bank_account" : (types[0] ?? "bank_account");
   }
 
@@ -988,6 +994,11 @@ export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Met
 }
 
 /** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
+/** SEP-6 GET /info: per asset, whether each operation is enabled (and, for withdrawals, its types). */
+export type Sep6Info = Partial<
+  Record<"deposit" | "withdraw" | "deposit-exchange" | "withdraw-exchange", Record<string, { enabled?: boolean; types?: Record<string, unknown> }>>
+>;
+
 type Sep6Response = {
   id?: string;
   // deposit

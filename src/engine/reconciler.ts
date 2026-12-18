@@ -7,6 +7,7 @@ import { deliverDue } from "./outbound";
 import { syncReceipts } from "./receipts";
 import { applyUpdate, verifySession, withSecrets } from "./sessions";
 import { settleSponsorships } from "./sponsorship";
+import { detectStuck } from "./stuck-alerts";
 
 const OPEN = ["CREATED", "AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING"] as const;
 /** Sessions that may still be abandoned; once money is moving we never expire them. */
@@ -130,6 +131,9 @@ export async function reconcileOnce(now = new Date(), log: Log = defaultLog): Pr
     ["verify", () => retryVerification(now, log)],
     ["sponsorships", () => settleSponsorships(now)],
     ["receipts", () => syncReceipts(log)],
+    // After everything above has had its chance to move a ramp on, and before
+    // webhooks go out, so a ramp_session.stuck event leaves in this same pass.
+    ["stuck", () => detectStuck(now)],
     ["webhooks", () => deliverDue()],
   ];
   for (const [name, step] of steps) {

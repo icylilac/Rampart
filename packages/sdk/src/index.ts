@@ -11,6 +11,7 @@ import {
   type PayoutCorridorList,
   type PreflightParams,
   type PreflightResult,
+  type MetricsResponse,
   type ProvidersResponse,
   type Quote,
   type QuoteList,
@@ -61,6 +62,11 @@ export class Rampart {
       timeoutMs: options.timeoutMs ?? 30_000,
       maxRetries: options.maxRetries ?? 2,
     };
+  }
+
+  /** Counters for your project in this key's mode: ramps by status, stuck ramps, alerts and webhook deliveries. */
+  metrics(): Promise<MetricsResponse> {
+    return request(this.opts, "GET", "v1/metrics?format=json", { retry: true });
   }
 
   /** Enabled providers, the network, and the test-mode scenarios. */

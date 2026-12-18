@@ -282,6 +282,10 @@ function ProjectCard({
         <dd>
           <WebhookField project={project} onChange={onChange} />
         </dd>
+        <dt className="mono-label">Stuck alerts</dt>
+        <dd>
+          <AlertEmailField project={project} onChange={onChange} />
+        </dd>
       </dl>
 
       <ul className="keys" aria-label={`API keys for ${project.name}`}>
@@ -430,6 +434,63 @@ function WebhookField({ project, onChange }: { project: Project; onChange: (p: P
         Cancel
       </button>
       <span className="field-hint">Leave empty to stop sending webhooks.</span>
+      {error && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+/** Where stuck-ramp alerts are emailed, editable in place. Empty sends them to the owner's email. */
+function AlertEmailField({ project, onChange }: { project: Project; onChange: (p: Project) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(project.alert_email ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api<Project>(`/v1/dashboard/projects/${project.id}`, { method: "PATCH", body: { alert_email: value.trim() || null } });
+      onChange(updated);
+      setEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the alert email.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!editing) {
+    return (
+      <span className="inline-field">
+        {project.alert_email ? <span className="inline-value">{project.alert_email}</span> : <span className="muted">Your account's email</span>}
+        <button
+          className="link-btn"
+          onClick={() => {
+            setValue(project.alert_email ?? "");
+            setEditing(true);
+          }}
+        >
+          Change
+        </button>
+      </span>
+    );
+  }
+  return (
+    <form className="inline-edit" onSubmit={(e) => void save(e)} noValidate>
+      <input type="email" autoFocus value={value} onChange={(e) => setValue(e.target.value)} placeholder="oncall@example.com" aria-label={`Stuck alert email for ${project.name}`} />
+      <button type="submit" className="btn btn-solid btn-sm" disabled={busy}>
+        {busy ? "Saving…" : "Save"}
+      </button>
+      <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => setEditing(false)}>
+        Cancel
+      </button>
+      <span className="field-hint">Leave empty to email your account's address. A ramp_session.stuck webhook goes out either way.</span>
       {error && (
         <p role="alert" className="form-error">
           {error}

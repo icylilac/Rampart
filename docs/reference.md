@@ -762,7 +762,10 @@ open ramps are left out, as they don't say whether ramps work. With nothing
 finished there is no rate, rather than 0%. **Typical delivery** is the median
 time from creating the session to its delivery.
 
-**Needs a look** (`src/domain/stuck.ts`) is not tied to the chosen period:
+**Needs a look** (`src/domain/stuck.ts`) is not tied to the chosen period. Each
+limit can be changed per status with `STUCK_PROCESSING_MINUTES`,
+`STUCK_PROCESSING_ANCHOR_MINUTES`, `STUCK_AWAITING_PAYMENT_MINUTES`,
+`STUCK_OVERDUE_MINUTES` and `STUCK_UNVERIFIED_MINUTES`; the defaults are:
 
 | Shown when | After | Urgent |
 |---|---|:-:|
@@ -771,6 +774,12 @@ time from creating the session to its delivery.
 | Waiting for the user's payment | 24 hours | |
 | Past its expiry, but still open (is the worker running?) | 10 minutes | |
 | Delivered, but the receipts contract refused the receipt | at once | |
+
+**Filters.** The ramp list narrows by outcome, exact status, provider, the
+wallet, the day it was created (from and to, in UTC; `created_to` includes that
+whole day), "stuck only", and a pasted id. The same filters work on
+`GET /v1/dashboard/projects/:id/sessions` as `outcome`, `status`, `provider`,
+`wallet`, `created_from`, `created_to`, `stuck=true` and `search`.
 
 **Failures** are sorted into kinds from the provider's status and message
 (`src/domain/failures.ts`): identity or risk check, payment declined, amount or
@@ -781,6 +790,54 @@ and other. Each shows its most common message in the provider's own words.
 found them), provider webhooks, sponsored setup, the check on Stellar, the
 receipt, and webhooks to your server. Provider payloads aren't returned, as
 they can hold what the user told the provider.
+
+### Stuck alerts
+
+Every reconciler pass ends with the stuck detector (`src/engine/stuck-alerts.ts`),
+after polling, expiry and verification have had their chance to move a ramp
+on. A ramp past its limit above is flagged once:
+
+- its stuck kind is saved on the session (the session's `stuck` field), and
+  the dashboard shows it on the ramp and under **Stuck only**;
+- a signed **`ramp_session.stuck`** webhook is queued, with the session and
+  `stuck: { kind, severity, since, title, advice }`. It goes out in the same pass;
+- the project gets **one email per pass** listing every newly stuck ramp, most
+  urgent first, each linking to its page. It goes to the project's alert email
+  (set it next to the webhook URL; empty means the owner's account email),
+  through Resend when `RESEND_API_KEY` and `ALERT_EMAIL_FROM` are set;
+- the alert is logged in `stuck_alerts`, with what happened to its webhook and
+  its email (`sent`, `failed`, `skipped_not_configured`, `skipped_no_recipient`).
+
+A ramp alerts once per stuck spell. When it moves on the flag is cleared, and
+if it gets stuck again later (say, paid and then not confirmed on Stellar) it
+alerts again with the new kind. The flag is claimed with a conditional update,
+so two workers never alert twice. Archived projects are skipped.
+
+### Metrics
+
+`GET /v1/metrics`, with an API key, gives the counters for the key's project
+and mode, read from the database on each scrape (so every instance agrees):
+
+| Metric | Type | Labels |
+|---|---|---|
+| `rampart_sessions` | gauge | `status`, `provider` |
+| `rampart_sessions_stuck` | gauge | `kind`, `severity` |
+| `rampart_stuck_alerts_total` | counter | `kind`, `email` |
+| `rampart_webhook_deliveries_total` | counter | `event_type`, `status` |
+| `rampart_webhook_resends_total` | counter | |
+| `rampart_receipts_recorded_total` | counter | |
+
+It answers in the Prometheus text format, or JSON with `?format=json` (the
+SDK's `ramp.metrics()`). A Prometheus job scrapes it with the key as a bearer
+token:
+
+```yaml
+- job_name: rampart
+  metrics_path: /v1/metrics
+  scheme: https
+  authorization: { credentials: rk_live_... }
+  static_configs: [{ targets: ["api.rampartpay.xyz"] }]
+```
 
 ### Webhook log
 
@@ -1202,6 +1259,7 @@ Postgres database, both on free plans:
 | `pnpm run db:migrate` | Apply database migrations |
 | `pnpm run preflight <G…> [USDC\|XLM] [ON\|OFF] [amount]` | Check whether a wallet can ramp; prints the trustline transaction to sign if one is missing |
 | `pnpm run anchor:check <domain> [amount]` | Verify an anchor's SEP-1/10/24 setup and list its deposit/withdraw assets and limits; with SEP-38, the assets it quotes, which pairs' `quote_id` reaches SEP-24, and an indicative price |
+| `pnpm run nightly:sep24` | One complete SEP-24 deposit through Rampart on testanchor.stellar.org, verified on Horizon, with its receipt recorded and verified on testnet (needs a database and `RECEIPTS_*`; `scripts/nightly-contract.sh` deploys a fresh receipts contract). GitHub Actions runs it every night |
 | `pnpm run receipt:check <C…> <session id \| tx hash \| receipt id \| wallet> [TESTNET\|PUBLIC]` | Read on-chain receipts and confirm their delivery transactions (no key needed); a wallet lists its receipts from the contract's events |
 | `cd contracts && cargo test` | Contract tests (`stellar contract build` for the WASM) |
 
@@ -1256,6 +1314,8 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 | `MOONPAY_CURRENCY_USDC`, `MOONPAY_CURRENCY_XLM` | | MoonPay currency codes for Stellar assets |
 | `ANCHOR_DOMAINS` | for anchors | Comma-separated allowlist (default `testanchor.stellar.org`) |
 | `SESSION_TTL_MINUTES`, `RECONCILE_INTERVAL_SECONDS` | | Session expiry and polling cadence |
+| `STUCK_PROCESSING_MINUTES`, `STUCK_PROCESSING_ANCHOR_MINUTES`, `STUCK_AWAITING_PAYMENT_MINUTES`, `STUCK_OVERDUE_MINUTES`, `STUCK_UNVERIFIED_MINUTES` | | When a ramp counts as stuck, per status (defaults in `src/domain/stuck.ts`) |
+| `RESEND_API_KEY`, `ALERT_EMAIL_FROM` | for alert emails | Email stuck-ramp alerts through Resend; unset, alerts are webhooks only |
 | `SANDBOX_ENABLED`, `SANDBOX_STEP_SECONDS` | | Test mode on/off (default on) and the sandbox's step length |
 | `WORKER_IN_PROCESS` | | Run the reconciler inside the API (default `true`; `false` with a separate worker) |
 | `RECEIPTS_CONTRACT_ID`, `RECEIPTS_ATTESTER_SECRET` | for receipts | Record verified deliveries on-chain; set both or neither |
@@ -1323,7 +1383,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] Data model and migrations setup
 - [x] Validated configuration
 - [x] Stellar pre-flight (account, reserves, trustline) with unsigned fix-up XDR
-- [x] On-chain delivery verification (payments, path payments, claimable balances, memo)
+- [x] On-chain delivery verification (payments, path payments, claimable balances, Stellar Asset Contract transfers, memo)
 - [x] Unified status model and transition rules
 - [x] Provider adapters: Stripe onramp, MoonPay buy/sell, SEP-24 anchors
 - [x] Webhook signature verification (Stripe, MoonPay)
@@ -1355,7 +1415,8 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] SEP-6 quotes: firm quotes (context sep6) sent through `deposit-exchange` and `withdraw-exchange`
 - [x] Dashboard for project operators: success rates, failures, stuck ramps, and a timeline per ramp
 - [x] Webhook delivery log with resend and test events
-- [ ] Metrics and alerting on stuck sessions
+- [x] Stuck-session alerts (`ramp_session.stuck` webhook and email), configurable per status, and `/v1/metrics`
+- [x] Nightly testnet run: a full SEP-24 deposit on testanchor.stellar.org with its receipt on testnet
 - [ ] Receipts contract on mainnet, with the admin on a multisig
 
 ## Compliance note

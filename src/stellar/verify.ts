@@ -19,11 +19,17 @@ const matchesAsset = (op: HorizonOperation, asset: AssetRef) =>
 
 const DELIVERY_TYPES = new Set(["payment", "path_payment_strict_receive", "path_payment_strict_send"]);
 
+type BalanceChange = NonNullable<HorizonOperation["asset_balance_changes"]>[number];
+const changeMatchesAsset = (c: BalanceChange, asset: AssetRef) =>
+  asset.issuer === null ? c.asset_type === "native" : c.asset_code === asset.code && c.asset_issuer === asset.issuer;
+
 /**
  * Independently confirms a delivery on Stellar instead of trusting the
  * provider's "completed": the transaction must be successful and move the
- * expected asset to the expected account (directly or as a claimable
- * balance, which anchors use when the trustline is missing).
+ * expected asset to the expected account: as a payment, as a claimable
+ * balance (which anchors use when the trustline is missing), or as a transfer
+ * through the asset's Stellar Asset Contract (testanchor.stellar.org has sent
+ * deposits this way since December 2026).
  */
 export async function verifyDelivery(
   horizon: HorizonClient,
@@ -42,6 +48,11 @@ export async function verifyDelivery(
   for (const op of ops) {
     if (DELIVERY_TYPES.has(op.type) && op.to === to && matchesAsset(op, asset)) {
       total += Number(op.amount ?? 0);
+    }
+    if (op.type === "invoke_host_function") {
+      for (const c of op.asset_balance_changes ?? []) {
+        if (c.type === "transfer" && c.to === to && changeMatchesAsset(c, asset)) total += Number(c.amount);
+      }
     }
     if (op.type === "create_claimable_balance" && op.claimants?.some((c) => c.destination === to)) {
       const expected = asset.issuer === null ? "native" : `${asset.code}:${asset.issuer}`;

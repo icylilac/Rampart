@@ -56,6 +56,8 @@ const serializeProject = (p: Project & { apiKeys: ApiKey[] }) => ({
   id: p.id,
   name: p.name,
   webhook_url: p.webhookUrl,
+  /** Where stuck-ramp alerts are emailed; null means the owner's email. */
+  alert_email: p.alertEmail,
   sponsorship: {
     sponsor_account: p.sponsorAccount,
     per_wallet: p.sponsorWalletLimit,
@@ -100,10 +102,14 @@ export function dashboardRoutes(app: FastifyInstance) {
     .object({
       name: z.string().trim().min(1).max(80).optional(),
       webhook_url: webhookUrl.nullable().optional(),
+      alert_email: z.string().trim().toLowerCase().email().max(254).nullable().optional(),
       sponsorship: sponsorshipPatch.optional(),
     })
     .strict()
-    .refine((b) => b.name !== undefined || b.webhook_url !== undefined || b.sponsorship !== undefined, "Send a name, a webhook_url or sponsorship settings.");
+    .refine(
+      (b) => b.name !== undefined || b.webhook_url !== undefined || b.alert_email !== undefined || b.sponsorship !== undefined,
+      "Send a name, a webhook_url, an alert_email or sponsorship settings.",
+    );
   // Sign-in endpoints get their own, tighter per-IP budget.
   const authLimit =
     cfg.AUTH_RATE_LIMIT_PER_MINUTE > 0
@@ -193,6 +199,7 @@ export function dashboardRoutes(app: FastifyInstance) {
       data: {
         name: b.name,
         webhookUrl: b.webhook_url,
+        alertEmail: b.alert_email,
         sponsorAccount: b.sponsorship?.sponsor_account,
         sponsorWalletLimit: b.sponsorship?.per_wallet,
         sponsorIpHourlyLimit: b.sponsorship?.per_ip_per_hour,

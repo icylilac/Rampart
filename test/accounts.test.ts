@@ -191,6 +191,17 @@ describe("dashboard API", () => {
     expect((await patch(owner.token, null)).json().webhook_url).toBeNull();
   });
 
+  it("sets where stuck alerts are emailed, and clears it back to the owner", async () => {
+    const owner = await signUp();
+    const { project } = (await app.inject({ method: "POST", url: "/v1/dashboard/projects", headers: bearer(owner.token), payload: { name: "Alerts" } })).json();
+    expect(project.alert_email).toBeNull();
+    const patch = (alert_email: string | null) =>
+      app.inject({ method: "PATCH", url: `/v1/dashboard/projects/${project.id}`, headers: bearer(owner.token), payload: { alert_email } });
+    expect((await patch("  OnCall@Example.com ")).json().alert_email).toBe("oncall@example.com");
+    expect((await patch("not an email")).statusCode).toBe(400);
+    expect((await patch(null)).json().alert_email).toBeNull();
+  });
+
   it("renames a project, and deleting it hides it and stops its keys", async () => {
     const owner = await signUp();
     const created = (await app.inject({ method: "POST", url: "/v1/dashboard/projects", headers: bearer(owner.token), payload: { name: "Old name" } })).json();

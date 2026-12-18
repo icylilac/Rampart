@@ -1,0 +1,81 @@
+{
+  "ok": true,
+  "anchor": "testanchor.stellar.org",
+  "network": "TESTNET",
+  "receipts_contract": "CBLDJCIS64B4JFFYAJ7HR6FAIWCDJOQUF64VDHNV4I6CAZZEGQOEVSLV",
+  "session_id": "171e6280-e1ea-43d6-8025-84c62b6efd36",
+  "seconds": 45,
+  "links": {
+    "delivery": "https://stellar.expert/explorer/testnet/tx/a1405e4a8cfd8d8d7c5d659793ea4d7a0a04d20086c3d3d409ee184b205ed778",
+    "receipt": "https://stellar.expert/explorer/testnet/tx/05af73d97e36dab7f268755eefb6ed031e67c7a97b9b7f05dc44801f6a962af6"
+  },
+  "steps": [
+    {
+      "step": "wallet funded with Friendbot and USDC trustline added",
+      "ok": true,
+      "at": "2026-12-18T10:33:55.804Z",
+      "detail": {
+        "wallet": "GD2XFDAG2S3NNGFHQPUWNOBJVGIKPH7ITY2XFMZC6MN3AHZQZ3OFQGR3",
+        "trustline_tx": "3f985eabee3cda40acd6058a92dea1918ac3a5575d4c71f8ed98b47e205a211a"
+      }
+    },
+    {
+      "step": "live ANCHOR session created; the anchor issued a SEP-10 challenge",
+      "ok": true,
+      "at": "2026-12-18T10:33:57.554Z",
+      "detail": {
+        "session": "171e6280-e1ea-43d6-8025-84c62b6efd36",
+        "project": "4dd500f9-3684-46e7-809d-5287766699b1"
+      }
+    },
+    {
+      "step": "wallet signed the challenge; the anchor opened its SEP-24 interactive deposit",
+      "ok": true,
+      "at": "2026-12-18T10:33:59.313Z",
+      "detail": {
+        "provider_status": "incomplete"
+      }
+    },
+    {
+      "step": "anchor's deposit form submitted",
+      "ok": true,
+      "at": "2026-12-18T10:34:00.088Z",
+      "detail": {
+        "amount": 5
+      }
+    },
+    {
+      "step": "anchor delivered the USDC and Rampart confirmed it on Horizon",
+      "ok": true,
+      "at": "2026-12-18T10:34:26.612Z",
+      "detail": {
+        "status": "COMPLETED",
+        "provider_status": "completed",
+        "stellar_tx": "a1405e4a8cfd8d8d7c5d659793ea4d7a0a04d20086c3d3d409ee184b205ed778",
+        "crypto_amount": "4.5",
+        "onchain_verified": true
+      }
+    },
+    {
+      "step": "receipt recorded in the ramp-receipts contract",
+      "ok": true,
+      "at": "2026-12-18T10:34:26.612Z",
+      "detail": {
+        "receipt_tx": "05af73d97e36dab7f268755eefb6ed031e67c7a97b9b7f05dc44801f6a962af6",
+        "receipt_error": null,
+        "contract": "CBLDJCIS64B4JFFYAJ7HR6FAIWCDJOQUF64VDHNV4I6CAZZEGQOEVSLV"
+      }
+    },
+    {
+      "step": "receipt verified independently from the contract and Horizon",
+      "ok": true,
+      "at": "2026-12-18T10:34:29.165Z",
+      "detail": {
+        "status": "verified",
+        "reason": "The contract's receipt matches the delivery on Stellar.",
+        "receipt_id": "126253152c426c5d13057fa8632029bbe609e623748e88a49d5d69c675e5cb91",
+        "failed_checks": []
+      }
+    }
+  ]
+}

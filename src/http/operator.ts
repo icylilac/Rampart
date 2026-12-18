@@ -10,6 +10,7 @@ import { overview } from "../engine/operator/overview";
 import { recheckSession } from "../engine/operator/recheck";
 import type { Scope } from "../engine/operator/scope";
 import { findSessions } from "../engine/operator/search";
+import { badRequest } from "../lib/errors";
 import { stuckSessions } from "../engine/operator/stuck";
 import { findDeliveries } from "../engine/operator/webhooks";
 import { ownDelivery, resendDelivery, resendFailed, sendTestEvent } from "../engine/outbound";
@@ -32,11 +33,26 @@ const stuckQuery = z.object({ mode, limit: z.coerce.number().int().min(1).max(50
 const sessionsQuery = z.object({
   mode,
   outcome: z.enum(OUTCOMES).optional(),
+  status: z.enum(["CREATED", "AWAITING_USER", "AWAITING_PAYMENT", "PROCESSING", "COMPLETED", "FAILED", "EXPIRED", "REFUNDED"]).optional(),
   provider: z.enum(["STRIPE", "MOONPAY", "TRANSAK", "ANCHOR", "SANDBOX"]).optional(),
+  wallet: z.string().trim().regex(/^G[A-Z2-7]{55}$/, "wallet must be a Stellar account (G...)").optional(),
+  /** A date (YYYY-MM-DD, from the start of that UTC day) or a full ISO time. */
+  created_from: z.string().trim().pipe(z.coerce.date()).optional(),
+  /** A date (to the end of that UTC day) or a full ISO time. */
+  created_to: z.string().trim().optional(),
+  stuck: z.enum(["true", "false"]).optional(),
   search: z.string().trim().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
   starting_after: z.string().uuid().optional(),
 });
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/** created_to: a bare date includes that whole UTC day. */
+function endOf(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const d = new Date(DAY_ONLY.test(value) ? `${value}T00:00:00Z` : value);
+  if (Number.isNaN(d.getTime())) throw badRequest("invalid_date", "created_to must be a date (YYYY-MM-DD) or an ISO time.");
+  return DAY_ONLY.test(value) ? new Date(d.getTime() + 86_400_000) : d;
+}
 const deliveryParams = projectParams.extend({ deliveryId: z.string().uuid() });
 const deliveriesQuery = z.object({
   mode,
@@ -90,12 +106,18 @@ export function operatorRoutes(app: FastifyInstance) {
     return { object: "list", total, data: rows.map((r) => ({ session: serializeSession(r.session), stuck: serializeStuck(r.stuck) })) };
   });
 
-  // Newest first, one mode at a time, narrowed by outcome, provider or a pasted id.
+  // Newest first, one mode at a time, narrowed by outcome, status, provider,
+  // wallet, creation date, stuck flag or a pasted id.
   app.get("/v1/dashboard/projects/:id/sessions", async (request) => {
     const q = sessionsQuery.parse(request.query);
     const { rows, hasMore } = await findSessions(await scopeOf(request, q.mode), {
       outcome: q.outcome,
+      status: q.status,
       provider: q.provider,
+      wallet: q.wallet,
+      from: q.created_from,
+      to: endOf(q.created_to),
+      stuck: q.stuck === "true",
       search: q.search,
       limit: q.limit,
       startingAfter: q.starting_after,

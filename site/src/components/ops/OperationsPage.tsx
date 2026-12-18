@@ -6,7 +6,7 @@ import { DashFooter, DashNav } from "../Dashboard";
 import { DailyChart } from "./DailyChart";
 import { Failures } from "./Failures";
 import { Providers } from "./Providers";
-import { RampSearch, type RampFilter } from "./RampSearch";
+import { NO_FILTER, RampSearch, type RampFilter } from "./RampSearch";
 import { StuckPanel } from "./StuckPanel";
 import { Tiles, Totals } from "./Tiles";
 
@@ -21,7 +21,7 @@ export function OperationsPage({ projectId }: { projectId: string }) {
   const { path, search } = useLocation();
   const mode: Mode = search.get("mode") === "test" ? "test" : "live";
   const days = PERIODS.find((d) => String(d) === search.get("days")) ?? 7;
-  const filter: RampFilter = { outcome: search.get("outcome") ?? "", provider: search.get("provider") ?? "", search: search.get("search") ?? "" };
+  const filter: RampFilter = Object.fromEntries((Object.keys(NO_FILTER) as (keyof RampFilter)[]).map((k) => [k, search.get(k) ?? ""])) as RampFilter;
   const [refresh, setRefresh] = useState(0);
   const list = useRef<HTMLElement>(null);
 

@@ -3,7 +3,7 @@ import type { Provider, SessionStatus } from "@prisma/client";
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** How long a ramp may sit somewhere before someone should look at it. */
+/** How long a ramp may sit somewhere before someone should look at it. These are the defaults; see stuckThresholds(). */
 export const STUCK_AFTER_MS = {
   /** Paid, and a card provider hasn't delivered. They take minutes. */
   processing: HOUR,
@@ -17,9 +17,21 @@ export const STUCK_AFTER_MS = {
   unverified: 45 * MINUTE,
 } as const;
 
+/** The limits, per status, a ramp may stay put before it counts as stuck. */
+export type StuckThresholds = Record<keyof typeof STUCK_AFTER_MS, number>;
+
 export type StuckKind = "not_delivered_yet" | "unverified" | "receipt_failed" | "overdue" | "waiting_for_payment";
 /** high: someone's money may be in limbo. */
 export type Severity = "high" | "low";
+
+/** Each kind's severity, as stuckReason gives it. */
+export const STUCK_SEVERITY: Record<StuckKind, Severity> = {
+  not_delivered_yet: "high",
+  unverified: "high",
+  receipt_failed: "low",
+  overdue: "low",
+  waiting_for_payment: "low",
+};
 
 export type Stuck = { kind: StuckKind; severity: Severity; since: Date; title: string; advice: string };
 
@@ -36,11 +48,11 @@ export type StuckFacts = {
 };
 
 /** Why a ramp needs a look, or null when it doesn't. */
-export function stuckReason(s: StuckFacts, now: Date): Stuck | null {
+export function stuckReason(s: StuckFacts, now: Date, limits: StuckThresholds = STUCK_AFTER_MS): Stuck | null {
   const past = (from: Date, ms: number) => now.getTime() - from.getTime() > ms;
   switch (s.status) {
     case "PROCESSING": {
-      const limit = s.provider === "ANCHOR" ? STUCK_AFTER_MS.processingAnchor : STUCK_AFTER_MS.processing;
+      const limit = s.provider === "ANCHOR" ? limits.processingAnchor : limits.processing;
       if (!past(s.statusSince, limit)) return null;
       return {
         kind: "not_delivered_yet",
@@ -51,7 +63,7 @@ export function stuckReason(s: StuckFacts, now: Date): Stuck | null {
       };
     }
     case "AWAITING_PAYMENT":
-      if (!past(s.statusSince, STUCK_AFTER_MS.payment)) return null;
+      if (!past(s.statusSince, limits.payment)) return null;
       return {
         kind: "waiting_for_payment",
         severity: "low",
@@ -61,7 +73,7 @@ export function stuckReason(s: StuckFacts, now: Date): Stuck | null {
       };
     case "CREATED":
     case "AWAITING_USER":
-      if (!past(s.expiresAt, STUCK_AFTER_MS.overdue)) return null;
+      if (!past(s.expiresAt, limits.overdue)) return null;
       return {
         kind: "overdue",
         severity: "low",
@@ -71,7 +83,7 @@ export function stuckReason(s: StuckFacts, now: Date): Stuck | null {
       };
     case "COMPLETED": {
       const done = s.completedAt ?? s.statusSince;
-      if (s.onchainVerified === null && past(done, STUCK_AFTER_MS.unverified)) {
+      if (s.onchainVerified === null && past(done, limits.unverified)) {
         return {
           kind: "unverified",
           severity: "high",

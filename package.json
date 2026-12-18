@@ -19,6 +19,7 @@
     "preflight": "tsx scripts/preflight.ts",
     "anchor:check": "tsx scripts/check-anchor.ts",
     "receipt:check": "tsx scripts/check-receipt.ts",
+    "nightly:sep24": "tsx scripts/nightly-sep24.ts",
     "receipt:sync": "node packages/sdk/scripts/sync-receipts.mjs",
     "receipt:sync:check": "node packages/sdk/scripts/sync-receipts.mjs --check",
     "postinstall": "prisma generate",

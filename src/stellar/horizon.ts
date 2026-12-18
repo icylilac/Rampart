@@ -34,6 +34,8 @@ export type HorizonOperation = {
   // create_claimable_balance
   asset?: string;
   claimants?: { destination: string }[];
+  // invoke_host_function: what a Stellar Asset Contract call moved, e.g. a SEP-41 transfer
+  asset_balance_changes?: { asset_type: string; asset_code?: string; asset_issuer?: string; type: string; from?: string; to?: string; amount: string }[];
 };
 
 export class HorizonClient {

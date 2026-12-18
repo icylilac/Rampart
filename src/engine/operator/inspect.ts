@@ -1,4 +1,5 @@
 import { stuckReason } from "../../domain/stuck";
+import { stuckThresholds } from "../stuck-thresholds";
 import { buildTimeline } from "../../domain/timeline";
 import { db } from "../../lib/db";
 import { ownSession } from "./scope";
@@ -17,6 +18,6 @@ export async function inspectSession(projectId: string, id: string, now = new Da
   return {
     session,
     timeline: buildTimeline({ session, transitions, events, deliveries, sponsorships }),
-    stuck: stuckReason({ ...session, statusSince }, now),
+    stuck: stuckReason({ ...session, statusSince }, now, stuckThresholds()),
   };
 }

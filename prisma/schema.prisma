@@ -33,12 +33,15 @@ model Project {
   sponsorDailyLimit    Int                  @default(20) @map("sponsor_daily_limit")
   /// The most one sponsored transaction may pay in fees, in stroops.
   sponsorMaxFeeStroops Int                  @default(10000) @map("sponsor_max_fee_stroops")
+  /// Where stuck-ramp alerts are emailed; null sends them to the owner's email.
+  alertEmail           String?              @map("alert_email")
   apiKeys              ApiKey[]
   sessions             RampSession[]
   deliveries           WebhookDelivery[]
   sponsorships         Sponsorship[]
   sponsorshipRequests  SponsorshipRequest[]
   sessionQuotes        SessionQuote[]
+  stuckAlerts          StuckAlert[]
 
   @@index([ownerId])
   @@map("projects")
@@ -167,18 +170,23 @@ model RampSession {
   expiresAt         DateTime            @map("expires_at")
   lastPolledAt      DateTime?           @map("last_polled_at")
   completedAt       DateTime?           @map("completed_at")
+  /// The stuck reason (src/domain/stuck.ts) the project was last alerted about; cleared when the ramp moves on.
+  stuckKind         String?             @map("stuck_kind")
+  stuckAlertedAt    DateTime?           @map("stuck_alerted_at")
   createdAt         DateTime            @default(now()) @map("created_at")
   updatedAt         DateTime            @updatedAt @map("updated_at")
   transitions       SessionTransition[]
   sponsorships      Sponsorship[]
   events            ProviderEvent[]
   quote             SessionQuote?
+  stuckAlerts       StuckAlert[]
 
   @@unique([projectId, livemode, externalReference])
   @@index([provider, providerRef])
   @@index([status, lastPolledAt])
   @@index([walletAddress])
   @@index([projectId, livemode, createdAt])
+  @@index([stuckKind])
   @@map("ramp_sessions")
 }
 
@@ -368,4 +376,29 @@ model SponsorshipRequest {
 
   @@index([projectId, ip, createdAt])
   @@map("sponsorship_requests")
+}
+
+/// One stuck-ramp alert: the ramp_session.stuck webhook queued and the email sent (or why not).
+model StuckAlert {
+  id                String        @id @default(uuid())
+  projectId         String        @map("project_id")
+  project           Project       @relation(fields: [projectId], references: [id])
+  sessionId         String        @map("session_id")
+  session           RampSession   @relation(fields: [sessionId], references: [id])
+  livemode          Boolean
+  kind              String
+  severity          String
+  /// The ramp's status when it was flagged.
+  status            SessionStatus
+  stuckSince        DateTime      @map("stuck_since")
+  /// The queued ramp_session.stuck delivery; null when the project has no webhook URL.
+  webhookDeliveryId String?       @map("webhook_delivery_id")
+  /// sent, failed, skipped_no_recipient or skipped_not_configured.
+  emailStatus       String        @map("email_status")
+  emailError        String?       @map("email_error")
+  createdAt         DateTime      @default(now()) @map("created_at")
+
+  @@index([projectId, livemode, createdAt])
+  @@index([sessionId])
+  @@map("stuck_alerts")
 }

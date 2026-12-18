@@ -4,7 +4,8 @@ import { db } from "./lib/db";
 
 /**
  * Standalone worker: polls open sessions, expires abandoned ones, retries
- * on-chain verification, drives sandbox scenarios and delivers webhooks.
+ * on-chain verification, drives sandbox scenarios, alerts on stuck ramps and
+ * delivers webhooks.
  * Several workers can run at once; webhook deliveries are claimed atomically.
  */
 config();

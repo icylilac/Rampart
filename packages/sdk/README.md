@@ -44,7 +44,7 @@ Errors are `RampartError` with the API's `code` (`preflight_failed`, `idempotenc
 
 ### Webhooks
 
-Rampart POSTs a `ramp_session.updated` event whenever a session changes, signed with your project's webhook secret. The dashboard can also send a `webhook.test` event to check your endpoint. Verify events against the **raw** body, and check `type`:
+Rampart POSTs a `ramp_session.updated` event whenever a session changes, signed with your project's webhook secret. A `ramp_session.stuck` event comes when a ramp stays in one state too long (once per stuck spell, with why and what to do). The dashboard can also send a `webhook.test` event to check your endpoint. Verify events against the **raw** body, and check `type`:
 
 ```ts
 import express from "express";
@@ -57,6 +57,9 @@ app.post("/hooks/ramp", express.raw({ type: "application/json" }), (req, res) =>
       const session = event.data.object;
       if (session.status === "COMPLETED" && session.onchain_verified) fulfil(session.external_reference);
     }
+    if (event.type === "ramp_session.stuck" && event.data.stuck.severity === "high") {
+      page(`Ramp ${event.data.object.id}: ${event.data.stuck.title}. ${event.data.stuck.advice}`);
+    }
     res.sendStatus(200);
   } catch (e) {
     res.sendStatus(e instanceof RampartSignatureError ? 400 : 500);
@@ -67,6 +70,10 @@ app.post("/hooks/ramp", express.raw({ type: "application/json" }), (req, res) =>
 An event can reach you more than once: a retry, or a resend from the dashboard. It keeps its `id` (also in the `Rampart-Event-Id` header) and the session as it was at the time, so skip ids you have already handled, and call `sessions.retrieve(id)` if you need the session as it is now.
 
 Treat a session as delivered only when `onchain_verified` is `true`: Rampart checks the delivery on Stellar instead of trusting the provider's "completed".
+
+### Metrics
+
+`ramp.metrics()` returns your project's counters for the key's mode: ramps by status and provider, ramps stuck right now, stuck alerts raised and webhook deliveries. Prometheus can scrape the same numbers as text from `GET /v1/metrics` with the API key as a bearer token.
 
 ### Verifying a receipt
 

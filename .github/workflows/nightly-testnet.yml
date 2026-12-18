@@ -1,0 +1,80 @@
+name: Nightly testnet SEP-24
+
+# One complete SEP-24 deposit through Rampart against testanchor.stellar.org,
+# verified on Horizon and recorded in a ramp-receipts contract on testnet, so a
+# change at the anchor or on the network fails here before it reaches users.
+# See scripts/nightly-sep24.ts.
+
+on:
+  schedule:
+    - cron: "17 18 * * *" # 18:17 UTC, 02:17 in Manila
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-testnet
+  cancel-in-progress: false
+
+jobs:
+  sep24-deposit:
+    name: SEP-24 deposit on testnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rampart
+          POSTGRES_PASSWORD: rampart
+          POSTGRES_DB: rampart_nightly
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rampart -d rampart_nightly"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://rampart:rampart@localhost:5432/rampart_nightly?schema=public
+      STELLAR_NETWORK: TESTNET
+      RECONCILE_INTERVAL_SECONDS: "5"
+      NIGHTLY_REPORT: nightly-report.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run db:migrate
+      - name: Encryption key for this run
+        run: echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      - name: Install Stellar CLI
+        env:
+          STELLAR_CLI_VERSION: "25.2.0"
+        run: |
+          set -euo pipefail
+          asset="stellar-cli-${STELLAR_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_CLI_VERSION}/${asset}" -o /tmp/stellar-cli.tar.gz
+          tar -xzf /tmp/stellar-cli.tar.gz -C /tmp
+          sudo install -m 755 /tmp/stellar /usr/local/bin/stellar
+      - name: Receipts contract
+        env:
+          # Set both repository secrets to record in a long-lived contract; otherwise a fresh one is deployed.
+          SECRET_CONTRACT: ${{ secrets.NIGHTLY_RECEIPTS_CONTRACT_ID }}
+          SECRET_ATTESTER: ${{ secrets.NIGHTLY_RECEIPTS_ATTESTER_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SECRET_CONTRACT" ] && [ -n "$SECRET_ATTESTER" ]; then
+            echo "::add-mask::$SECRET_ATTESTER"
+            { echo "RECEIPTS_CONTRACT_ID=$SECRET_CONTRACT"; echo "RECEIPTS_ATTESTER_SECRET=$SECRET_ATTESTER"; } >> "$GITHUB_ENV"
+            echo "Using the configured receipts contract $SECRET_CONTRACT"
+          else
+            bash scripts/nightly-contract.sh
+          fi
+      - name: SEP-24 deposit, verification and receipt
+        run: pnpm run nightly:sep24
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-report
+          path: nightly-report.json
+          if-no-files-found: warn

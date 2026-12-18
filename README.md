@@ -48,6 +48,8 @@ to the end, verifies the result on Stellar and writes a public receipt.
 | **Verified deliveries** | Every "completed" is checked on Stellar: transaction, destination, asset, amount and memo. |
 | **Public receipts** | Verified deliveries are recorded in a Soroban contract that anyone can check. |
 | **Operations dashboard** | Success rates, why ramps fail, which ones are stuck and what to do, and a timeline of everything that happened to each. |
+| **Stuck alerts and metrics** | A ramp left in one state too long sends a `ramp_session.stuck` webhook and an email, once per stuck spell, with limits you set per status. Counters for Prometheus at `/v1/metrics`. |
+| **Nightly testnet run** | Every night a full SEP-24 deposit goes through testanchor.stellar.org, is checked on Horizon and gets its receipt on testnet, so anchor changes fail CI first. |
 | **Webhook log** | Every webhook to your server with its payload and the answer it got. Resend one or all failed, or send a test event. |
 | **Non-custodial** | Rampart never holds keys or funds. Wallets sign; Rampart builds and checks. |
 

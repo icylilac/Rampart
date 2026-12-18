@@ -42,6 +42,32 @@ export async function enqueueSessionEvent(session: RampSession): Promise<void> {
   });
 }
 
+export const STUCK_EVENT = "ramp_session.stuck";
+
+/** What a ramp_session.stuck event says about why the ramp needs a look (see src/domain/stuck.ts). */
+export type StuckDetail = { kind: string; severity: string; since: Date; title: string; advice: string };
+
+/**
+ * Queues a ramp_session.stuck event: the session as it is now, and why it
+ * counts as stuck. Returns the delivery's id, or null when the project has no
+ * webhook endpoint.
+ */
+export async function enqueueStuckEvent(session: RampSession, stuck: StuckDetail): Promise<string | null> {
+  const project = await db().project.findUnique({ where: { id: session.projectId }, select: { webhookUrl: true } });
+  if (!project?.webhookUrl) return null;
+  const payload = {
+    ...newEvent(STUCK_EVENT, session.livemode),
+    data: {
+      object: serializeSession(session),
+      stuck: { kind: stuck.kind, severity: stuck.severity, since: stuck.since.toISOString(), title: stuck.title, advice: stuck.advice },
+    },
+  };
+  const d = await db().webhookDelivery.create({
+    data: { projectId: session.projectId, sessionId: session.id, livemode: session.livemode, eventType: payload.type, payload },
+  });
+  return d.id;
+}
+
 /** Where deliveries go out. Tests stand in for the network with their own. */
 export type Network = { fetchImpl?: FetchLike; resolve?: ResolveHost };
 

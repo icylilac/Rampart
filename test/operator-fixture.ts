@@ -16,6 +16,7 @@ const projects: string[] = [];
 // The test files share a database: ramps left open here would be picked up by the reconciler's own tests.
 afterAll(async () => {
   const mine = { session: { projectId: { in: projects } } };
+  await db().stuckAlert.deleteMany({ where: { projectId: { in: projects } } });
   await db().sessionTransition.deleteMany({ where: mine });
   await db().providerEvent.deleteMany({ where: mine });
   await db().webhookDelivery.deleteMany({ where: { projectId: { in: projects } } });

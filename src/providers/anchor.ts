@@ -411,6 +411,17 @@ export class AnchorProvider implements RampProvider {
   }
 
   /**
+   * The firm quote to send with a SEP-6 deposit-exchange or withdraw-exchange,
+   * asked with context sep6. Never throws: when the anchor can't take one,
+   * the outcome says why and the plain SEP-6 deposit or withdrawal is used.
+   */
+  private async sep6FirmQuote(anchor: AnchorInfo, kind: "deposit" | "withdraw", assetCode: string, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const support = await this.sep6QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
+    if (!support.supported) return { quoteId: null, note: support.reason, firm: null };
+    return this.firmQuoteIn(support.client, intent, token, anchor.domain, "sep6");
+  }
+
+  /**
    * Reads a firm quote back from the anchor (SEP-38 GET /quote/:id) and
    * compares it field by field with the copy Rampart holds, so the id passed
    * into SEP-24 names exactly the quote that was checked. Returns why it

@@ -537,6 +537,15 @@ export class AnchorProvider implements RampProvider {
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
     let endpoint: string = kind;
     let q: URLSearchParams;
+    if (exchange?.expiresAt && Date.parse(exchange.expiresAt) <= Date.now()) {
+      // Asking without the quote would change the price the user agreed to; the session stops here instead.
+      return {
+        status: "FAILED",
+        providerStatus: "quote_expired",
+        failureReason: `The firm quote ${exchange.quoteId} from ${anchor.domain} expired before the ${kind} could start. Start a new session for a new quote.`,
+        nextAction: { type: "none" },
+      };
+    }
     if (exchange) {
       // SEP-6 with a SEP-38 quote: the exchange endpoints, with amount in the source asset equal to the quote's sell_amount.
       endpoint = `${kind}-exchange`;

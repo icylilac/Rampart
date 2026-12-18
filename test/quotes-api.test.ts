@@ -238,7 +238,10 @@ describe("listing the pairs that can be quoted", () => {
       buy_asset: "iso4217:USD",
       quote_id_supported: true,
       note: null,
+      sep6: { quote_id_supported: false, note: `${ANCHOR_DOMAIN}'s SEP-6 /info doesn't offer native for withdraw-exchange, so a quote can't be sent.` },
     });
+    // The fake's SEP-6 /info offers USDC both ways through the exchange endpoints.
+    expect(body.data.filter((p) => p.asset === "USDC").every((p) => (p as Pair & { sep6?: { quote_id_supported: boolean } }).sep6?.quote_id_supported)).toBe(true);
   });
 
   it("says which pairs' quotes can't reach SEP-24, and why", async () => {

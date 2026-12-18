@@ -204,12 +204,14 @@ export class AnchorProvider implements RampProvider {
    * The pairs this anchor quotes that Rampart can ramp: each Stellar asset
    * sessions take (USDC, XLM) that its SEP-38 /info lists, against each fiat
    * currency it lists, both ways; with whether a quote for the pair can go
-   * into SEP-24 as quote_id, read from its SEP-24 /info.
+   * into SEP-24 as quote_id, read from its SEP-24 /info, and into SEP-6's
+   * exchange endpoints, read from its SEP-6 /info.
    */
   async quotePairs(domain: string): Promise<QuotePair[]> {
     const anchor = await this.discover(domain);
     const info = await this.quoteClient(anchor).info();
     const sep24 = await this.sep24Info(anchor);
+    const sep6 = anchor.sep6Server ? await this.sep6Info(anchor) : null;
     const listed = new Set(info.assets.map((a) => a.asset));
     const fiat = info.assets.map((a) => parseAssetId(a.asset)).filter((a) => a?.scheme === "iso4217").map((a) => a!.code);
     const pairs: QuotePair[] = [];
@@ -221,7 +223,23 @@ export class AnchorProvider implements RampProvider {
           const kind = direction === "ON" ? "deposit" : "withdraw";
           const [sell_asset, buy_asset] = direction === "ON" ? [fiatAssetId(currency), crypto] : [crypto, fiatAssetId(currency)];
           const note = sep24 ? sep24QuoteRefusal(sep24, anchor.domain, kind, code) : `Could not read ${anchor.domain}'s SEP-24 /info.`;
-          pairs.push({ provider: "ANCHOR", anchor_domain: anchor.domain, direction, asset: code, fiat_currency: currency, sell_asset, buy_asset, quote_id_supported: note === null, note });
+          const sep6Note = !anchor.sep6Server
+            ? `${anchor.domain} publishes no SEP-6 transfer server.`
+            : sep6
+              ? sep6QuoteRefusal(sep6, anchor.domain, kind, code)
+              : `Could not read ${anchor.domain}'s SEP-6 /info.`;
+          pairs.push({
+            provider: "ANCHOR",
+            anchor_domain: anchor.domain,
+            direction,
+            asset: code,
+            fiat_currency: currency,
+            sell_asset,
+            buy_asset,
+            quote_id_supported: note === null,
+            note,
+            sep6: { quote_id_supported: sep6Note === null, note: sep6Note },
+          });
         }
       }
     }
@@ -243,6 +261,32 @@ export class AnchorProvider implements RampProvider {
     const info = await this.sep24Info(anchor);
     if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-24 /info.` };
     const refusal = sep24QuoteRefusal(info, anchor.domain, req.kind, req.assetCode);
+    if (refusal) return { supported: false, reason: refusal };
+    const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
+    try {
+      if (!quotesPair(await client.info(), req.sellAsset, req.buyAsset)) {
+        return { supported: false, reason: `${anchor.domain}'s quote server doesn't list ${req.sellAsset} → ${req.buyAsset}.` };
+      }
+    } catch (e) {
+      return { supported: false, reason: e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.` };
+    }
+    return { supported: true, client };
+  }
+
+  /**
+   * Can this anchor take a SEP-38 quote over SEP-6? Quotes go through the
+   * separate deposit-exchange and withdraw-exchange endpoints, so the anchor's
+   * SEP-6 /info must have the asset enabled there, and its quote server must
+   * list the pair.
+   */
+  async sep6QuoteSupport(
+    anchor: AnchorInfo,
+    req: { kind: "deposit" | "withdraw"; assetCode: string; sellAsset: string; buyAsset: string },
+  ): Promise<{ supported: true; client: Sep38Client } | { supported: false; reason: string }> {
+    if (!anchor.quoteServer) return { supported: false, reason: `${anchor.domain} publishes no SEP-38 quote server.` };
+    const info = await this.sep6Info(anchor);
+    if (!info) return { supported: false, reason: `Could not read ${anchor.domain}'s SEP-6 /info.` };
+    const refusal = sep6QuoteRefusal(info, anchor.domain, req.kind, req.assetCode);
     if (refusal) return { supported: false, reason: refusal };
     const client = new Sep38Client(anchor.quoteServer, this.fetchImpl);
     try {
@@ -330,23 +374,34 @@ export class AnchorProvider implements RampProvider {
     const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
     const support = await this.sep24QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
     if (!support.supported) return none(support.reason);
-    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(support.client, intent, token, anchor.domain);
+    return this.firmQuoteIn(support.client, intent, token, anchor.domain, "sep24");
+  }
+
+  /**
+   * The firm quote for a flow whose support was checked: the bound one when
+   * it is already firm, otherwise a new POST /quote with the flow's context,
+   * checked by `intent.accept` and confirmed against the anchor's own copy.
+   * Never throws: when there is no quote to pass, the outcome says why.
+   */
+  private async firmQuoteIn(client: Sep38Client, intent: QuoteIntent, token: string, domain: string, context: "sep6" | "sep24" | "sep31"): Promise<QuoteOutcome> {
+    const none = (note: string): QuoteOutcome => ({ quoteId: null, note, firm: null });
+    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, domain);
     let firm: NormalizedQuote;
     try {
-      const q = await support.client.createQuote(
-        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep24" },
+      const q = await client.createQuote(
+        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context },
         token,
       );
-      firm = fromSep38Quote(q, anchor.domain);
+      firm = fromSep38Quote(q, domain);
     } catch (e) {
-      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
+      return none(`${domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
     }
     try {
       intent.accept(firm);
     } catch (e) {
-      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
+      return none(`${domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
     }
-    const unconfirmed = await this.confirmFirmQuote(support.client, firm, token, anchor.domain);
+    const unconfirmed = await this.confirmFirmQuote(client, firm, token, domain);
     if (unconfirmed) return none(unconfirmed);
     return { quoteId: firm.provider_quote_id, note: null, firm };
   }
@@ -371,6 +426,17 @@ export class AnchorProvider implements RampProvider {
       return none(`${domain}'s bound firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
     }
     return { quoteId: firm.provider_quote_id, note: null, firm };
+  }
+
+  /**
+   * The firm quote to send with a SEP-6 deposit-exchange or withdraw-exchange,
+   * asked with context sep6. Never throws: when the anchor can't take one,
+   * the outcome says why and the plain SEP-6 deposit or withdrawal is used.
+   */
+  private async sep6FirmQuote(anchor: AnchorInfo, kind: "deposit" | "withdraw", assetCode: string, token: string, intent: QuoteIntent): Promise<QuoteOutcome> {
+    const support = await this.sep6QuoteSupport(anchor, { kind, assetCode, sellAsset: intent.sellAsset, buyAsset: intent.buyAsset });
+    if (!support.supported) return { quoteId: null, note: support.reason, firm: null };
+    return this.firmQuoteIn(support.client, intent, token, anchor.domain, "sep6");
   }
 
   /**
@@ -422,12 +488,17 @@ export class AnchorProvider implements RampProvider {
     }
 
     if (meta.anchorFlow === "sep6") {
-      // SEP-6 has its own quote endpoints (deposit-exchange, withdraw-exchange); the bound quote isn't sent yet.
-      const quote: QuoteOutcome | undefined = opts.quote
-        ? { quoteId: null, note: "SEP-6 sessions don't pass a quote_id to the anchor yet: the quote stays indicative.", firm: null }
-        : undefined;
-      const update = await this.sep6Request(meta.anchor, session, auth.token);
-      return { ...update, secrets: { sep10Token: auth.token }, quote };
+      // A bound quote is made firm (context sep6) and sent through deposit-exchange or withdraw-exchange.
+      const kind = session.direction === "ON" ? "deposit" : "withdraw";
+      const quote = opts.quote ? await this.sep6FirmQuote(meta.anchor, kind, session.assetCode, auth.token, opts.quote) : undefined;
+      const exchange = quote?.quoteId && quote.firm ? sep6ExchangeFor(session, quote.quoteId, quote.firm) : undefined;
+      const update = await this.sep6Request(meta.anchor, session, auth.token, exchange);
+      return {
+        ...update,
+        ...(exchange ? { metadata: { ...update.metadata, sep6Exchange: exchange } } : {}),
+        secrets: { sep10Token: auth.token },
+        quote,
+      };
     }
 
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
@@ -479,15 +550,39 @@ export class AnchorProvider implements RampProvider {
    * for the wallet to sign. An anchor that wants customer information first
    * (SEP-12) answers 403, and the session asks for it.
    */
-  async sep6Request(anchor: AnchorInfo, session: SessionContext, token: string): Promise<StatusUpdate> {
+  async sep6Request(anchor: AnchorInfo, session: SessionContext, token: string, exchange?: Sep6Exchange): Promise<StatusUpdate> {
     if (!anchor.sep6Server) throw upstream("anchor_not_sep6", `${anchor.domain} does not publish a SEP-6 transfer server (TRANSFER_SERVER).`);
     const kind = session.direction === "ON" ? "deposit" : "withdraw";
-    const q = new URLSearchParams({ asset_code: sep24Code(session.assetCode), account: session.walletAddress, lang: "en" });
-    if (session.cryptoAmount) q.set("amount", session.cryptoAmount.toString());
+    let endpoint: string = kind;
+    let q: URLSearchParams;
+    if (exchange?.expiresAt && Date.parse(exchange.expiresAt) <= Date.now()) {
+      // Asking without the quote would change the price the user agreed to; the session stops here instead.
+      return {
+        status: "FAILED",
+        providerStatus: "quote_expired",
+        failureReason: `The firm quote ${exchange.quoteId} from ${anchor.domain} expired before the ${kind} could start. Start a new session for a new quote.`,
+        nextAction: { type: "none" },
+      };
+    }
+    if (exchange) {
+      // SEP-6 with a SEP-38 quote: the exchange endpoints, with amount in the source asset equal to the quote's sell_amount.
+      endpoint = `${kind}-exchange`;
+      q = new URLSearchParams({
+        source_asset: exchange.sourceAsset,
+        destination_asset: exchange.destinationAsset,
+        amount: exchange.amount,
+        quote_id: exchange.quoteId,
+        account: session.walletAddress,
+        lang: "en",
+      });
+    } else {
+      q = new URLSearchParams({ asset_code: sep24Code(session.assetCode), account: session.walletAddress, lang: "en" });
+      if (session.cryptoAmount) q.set("amount", session.cryptoAmount.toString());
+    }
     if (kind === "deposit") q.set("claimable_balance_supported", "true");
-    else q.set("type", await this.sep6WithdrawType(anchor, session.assetCode));
+    else q.set("type", await this.sep6WithdrawType(anchor, session.assetCode, exchange ? "withdraw-exchange" : "withdraw"));
 
-    const res = await this.fetchImpl(`${anchor.sep6Server}/${kind}?${q}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await this.fetchImpl(`${anchor.sep6Server}/${endpoint}?${q}`, { headers: { Authorization: `Bearer ${token}` } });
     const body = (await res.json().catch(() => ({}))) as Sep6Response;
     if (res.status === 403 && (body.type === "non_interactive_customer_info_needed" || body.type === "customer_info_status")) {
       return customerInfoUpdate(body, anchor.domain);
@@ -509,12 +604,14 @@ export class AnchorProvider implements RampProvider {
         },
       };
     }
-    if (!body.account_id || !session.cryptoAmount) throw upstream("anchor_withdraw_incomplete", "The anchor did not provide a withdraw account.");
+    // With a quote, the wallet pays exactly the quote's sell_amount of the Stellar asset.
+    const amountIn = exchange ? exchange.amount : session.cryptoAmount?.toString();
+    if (!body.account_id || !amountIn) throw upstream("anchor_withdraw_incomplete", "The anchor did not provide a withdraw account.");
     const tx: Sep24Transaction = {
       id: body.id,
       kind: "withdrawal",
       status: "pending_user_transfer_start",
-      amount_in: session.cryptoAmount.toString(),
+      amount_in: amountIn,
       withdraw_anchor_account: body.account_id,
       withdraw_memo: body.memo,
       withdraw_memo_type: body.memo_type,
@@ -547,7 +644,7 @@ export class AnchorProvider implements RampProvider {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       throw badRequest("anchor_customer_rejected", body.error ?? `${meta.anchor.domain} refused the customer information (HTTP ${res.status}).`);
     }
-    return this.sep6Request(meta.anchor, session, token);
+    return this.sep6Request(meta.anchor, session, token, storedSep6Exchange(session));
   }
 
   // ------------------------------------------------------------------ SEP-31
@@ -682,25 +779,7 @@ export class AnchorProvider implements RampProvider {
     } catch (e) {
       return none(e instanceof ApiError ? e.message : `${anchor.domain}'s quote server didn't answer.`);
     }
-    if (intent.type === "firm" && intent.providerQuoteId) return this.boundFirmQuote(client, intent, token, anchor.domain);
-    let firm: NormalizedQuote;
-    try {
-      const q = await client.createQuote(
-        { sell_asset: intent.sellAsset, buy_asset: intent.buyAsset, sell_amount: intent.sellAmount, buy_amount: intent.buyAmount, context: "sep31" },
-        token,
-      );
-      firm = fromSep38Quote(q, anchor.domain);
-    } catch (e) {
-      return none(`${anchor.domain} gave no firm quote: ${e instanceof ApiError ? e.message : "its quote server failed"}`);
-    }
-    try {
-      intent.accept(firm);
-    } catch (e) {
-      return none(`${anchor.domain}'s firm quote was refused: ${e instanceof ApiError ? e.message : String(e)}`);
-    }
-    const unconfirmed = await this.confirmFirmQuote(client, firm, token, anchor.domain);
-    if (unconfirmed) return none(unconfirmed);
-    return { quoteId: firm.provider_quote_id, note: null, firm };
+    return this.firmQuoteIn(client, intent, token, anchor.domain, "sep31");
   }
 
   /**
@@ -840,11 +919,17 @@ export class AnchorProvider implements RampProvider {
     return { ...update, providerStatus: "pending_sender", metadata: { ...update.metadata, sep31: meta } };
   }
 
-  /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
-  private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string): Promise<string> {
+  /** The anchor's SEP-6 /info, or null when it can't be read. */
+  async sep6Info(anchor: AnchorInfo): Promise<Sep6Info | null> {
+    if (!anchor.sep6Server) return null;
     const res = await this.fetchImpl(`${anchor.sep6Server}/info`).catch(() => null);
-    const info = res?.ok ? ((await res.json().catch(() => null)) as { withdraw?: Record<string, { enabled?: boolean; types?: Record<string, unknown> }> } | null) : null;
-    const types = Object.keys(info?.withdraw?.[sep24Code(assetCode)]?.types ?? {});
+    return res?.ok ? ((await res.json().catch(() => null)) as Sep6Info | null) : null;
+  }
+
+  /** The withdrawal type to ask for: the first the anchor's SEP-6 /info lists for the asset, else bank_account. */
+  private async sep6WithdrawType(anchor: AnchorInfo, assetCode: string, section: "withdraw" | "withdraw-exchange" = "withdraw"): Promise<string> {
+    const info = await this.sep6Info(anchor);
+    const types = Object.keys(info?.[section]?.[sep24Code(assetCode)]?.types ?? {});
     return types.includes("bank_account") ? "bank_account" : (types[0] ?? "bank_account");
   }
 
@@ -856,7 +941,7 @@ export class AnchorProvider implements RampProvider {
     const sep6 = meta.anchorFlow === "sep6";
     // SEP-6 waiting on KYC has no transaction yet: ask again, which starts it once the anchor accepts the customer.
     if (sep6 && !session.providerRef && (session.providerStatus === "customer_info_pending" || session.providerStatus === "customer_info_needed")) {
-      return this.sep6Request(meta.anchor, session, token);
+      return this.sep6Request(meta.anchor, session, token, storedSep6Exchange(session));
     }
     if (!session.providerRef) return null;
 
@@ -988,6 +1073,33 @@ export function sep31MetaOf(session: Pick<SessionContext, "metadata">): Sep31Met
 }
 
 /** What SEP-6's GET /deposit and GET /withdraw answer, success or 403. */
+/**
+ * A SEP-6 request made with a firm SEP-38 quote: kept in the session's
+ * metadata so that asking again (after KYC, or on refresh) sends the same
+ * quote. Assets are as SEP-6 exchange endpoints take them: the Stellar asset
+ * by code, the fiat side as an iso4217: identifier.
+ */
+export type Sep6Exchange = { quoteId: string; sourceAsset: string; destinationAsset: string; amount: string; expiresAt: string | null };
+
+/** The SEP-6 exchange request for a firm quote: fiat in for a deposit, the Stellar asset in for a withdrawal. */
+export function sep6ExchangeFor(session: Pick<SessionContext, "direction" | "assetCode">, quoteId: string, firm: NormalizedQuote): Sep6Exchange {
+  const code = sep24Code(session.assetCode);
+  return session.direction === "ON"
+    ? { quoteId, sourceAsset: firm.sell_asset, destinationAsset: code, amount: firm.sell_amount, expiresAt: firm.expires_at }
+    : { quoteId, sourceAsset: code, destinationAsset: firm.buy_asset, amount: firm.sell_amount, expiresAt: firm.expires_at };
+}
+
+/** The quoted SEP-6 request a session made at sign-in, if it made one. */
+export function storedSep6Exchange(session: Pick<SessionContext, "metadata">): Sep6Exchange | undefined {
+  const e = (session.metadata as { sep6Exchange?: Sep6Exchange } | null)?.sep6Exchange;
+  return e && typeof e.quoteId === "string" ? e : undefined;
+}
+
+/** SEP-6 GET /info: per asset, whether each operation is enabled (and, for withdrawals, its types). */
+export type Sep6Info = Partial<
+  Record<"deposit" | "withdraw" | "deposit-exchange" | "withdraw-exchange", Record<string, { enabled?: boolean; types?: Record<string, unknown> }>>
+>;
+
 type Sep6Response = {
   id?: string;
   // deposit
@@ -1037,6 +1149,18 @@ export function sep24QuoteRefusal(info: Sep24Info, domain: string, kind: "deposi
   const entry = info[kind]?.[code];
   if (!entry?.enabled) return `${domain}'s SEP-24 /info doesn't offer ${code} for ${kind}.`;
   if (entry.quotes_supported === false) return `${domain}'s SEP-24 /info says ${code} ${kind}s don't take quotes.`;
+  return null;
+}
+
+/**
+ * Why this anchor's SEP-6 /info rules out a quote for the asset, or null
+ * when it allows one: the exchange endpoint for the direction must list the
+ * asset as enabled.
+ */
+export function sep6QuoteRefusal(info: Sep6Info, domain: string, kind: "deposit" | "withdraw", assetCode: string): string | null {
+  const code = sep24Code(assetCode);
+  const section = kind === "deposit" ? "deposit-exchange" : "withdraw-exchange";
+  if (!info[section]?.[code]?.enabled) return `${domain}'s SEP-6 /info doesn't offer ${code} for ${section}, so a quote can't be sent.`;
   return null;
 }
 

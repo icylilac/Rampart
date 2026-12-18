@@ -370,8 +370,11 @@ export type QuotePair = {
   fiat_currency: string;
   sell_asset: string;
   buy_asset: string;
+  /** Whether a selected quote reaches the anchor's SEP-24 flow as quote_id; `note` says why not. */
   quote_id_supported: boolean;
   note: string | null;
+  /** Anchors only: whether a quote reaches SEP-6 (deposit-exchange / withdraw-exchange), for sessions with anchor_flow "sep6". */
+  sep6?: { quote_id_supported: boolean; note: string | null };
 };
 
 export type QuotePairList = {
@@ -403,7 +406,11 @@ export type SessionQuote = {
   fee: QuoteFee | null;
   expires_at: string | null;
   provider_quote_id: string | null;
-  /** The quote_id sent to the anchor's SEP-24 flow, or a note on why none was. */
+  /**
+   * The quote_id sent to the anchor (in SEP-24's interactive request, SEP-6's
+   * deposit-exchange or withdraw-exchange, or SEP-31's transaction), or a
+   * note on why none was. Named after SEP-24, where it started.
+   */
   sep24: { quote_id: string | null; note: string | null };
   used_at: string | null;
   created_at: string;
@@ -415,6 +422,7 @@ export type SessionQuoteSummary = {
   quote_id: string;
   type: QuoteType;
   status: "SELECTED" | "USED";
+  /** The quote_id the anchor received, whatever its flow (SEP-24, SEP-6 or SEP-31); null with a `note` when none was sent. */
   sep24_quote_id: string | null;
   note: string | null;
 };

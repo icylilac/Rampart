@@ -164,7 +164,7 @@ against Rampart without moving money.
 | MoonPay | ✓ | ✓ | USDC, XLM |
 | Transak | ✓ | ✓ | USDC, XLM |
 | SEP-24 anchors (with SEP-38 quotes) | ✓ | ✓ | Per anchor |
-| SEP-6 anchors (no popup, SEP-12 KYC passed through) | ✓ | ✓ | Per anchor |
+| SEP-6 anchors (no popup, SEP-12 KYC passed through, with SEP-38 quotes) | ✓ | ✓ | Per anchor |
 | SEP-31 anchors (cross-border payouts to a receiver, with SEP-38 quotes) | | ✓ | Per anchor |
 
 `GET /v1/quotes` asks all of them at once and answers best first, with
@@ -215,11 +215,12 @@ customer ids (`session.payout`), which skip the forms on the next payout.
   adapters, the session API, webhooks in and out, the reconciler, test mode,
   the SDK, Docker, the receipts contract (live on testnet), sponsored
   onboarding, SEP-38 quotes (firm quotes confirmed with the anchor before
-  their `quote_id` goes into SEP-24) and route comparison across anchors,
+  their `quote_id` goes into SEP-24, or into SEP-6's deposit-exchange and
+  withdraw-exchange) and route comparison across anchors,
   Stripe, MoonPay and Transak, and SEP-31 cross-border payouts (sender and
   receiver passed through SEP-12, firm quotes, payout corridors), the
   operations dashboard, and a webhook log with resend.
-- **Next:** SEP-6 quotes and mainnet receipts.
+- **Next:** mainnet receipts.
 
 ## Compliance
 

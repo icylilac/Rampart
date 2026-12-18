@@ -6,7 +6,8 @@
  * Reads the anchor's stellar.toml (SEP-1), confirms SEP-10 and SEP-24
  * endpoints, and lists the deposit/withdraw assets from SEP-24 /info. If the
  * anchor publishes a SEP-38 quote server, lists the assets it quotes, the
- * pairs whose quote_id Rampart can pass into SEP-24, and an indicative price
+ * pairs whose quote_id Rampart can pass into SEP-24 and SEP-6 (deposit-exchange
+ * and withdraw-exchange), and an indicative price
  * for depositing `amount` (default 10) of fiat for USDC. If it publishes a
  * SEP-31 direct payment server, lists what it pays out cross-border.
  */
@@ -38,6 +39,18 @@ async function main() {
     const assets = Object.entries(info[kind] ?? {}).filter(([, a]) => a.enabled);
     const list = assets.map(([code, a]) => `${code}${a.min_amount !== undefined ? ` (${a.min_amount}–${a.max_amount ?? "∞"})` : ""}`);
     console.log(`${kind.padEnd(16)} ${list.join(", ") || "none"}`);
+  }
+
+  // SEP-6: the non-interactive endpoints, including the exchange ones that take a SEP-38 quote.
+  if (anchor.sep6Server) {
+    console.log(`SEP-6 server:    ${anchor.sep6Server}`);
+    const sep6 = await provider.sep6Info(anchor);
+    for (const kind of ["deposit", "withdraw", "deposit-exchange", "withdraw-exchange"] as const) {
+      const assets = Object.entries(sep6?.[kind] ?? {}).filter(([, a]) => a.enabled).map(([code]) => code);
+      console.log(`  ${kind.padEnd(18)} ${assets.join(", ") || "none"}`);
+    }
+  } else {
+    console.log("SEP-6:           none (no TRANSFER_SERVER in stellar.toml)");
   }
 
   // SEP-31: cross-border payouts, with limits and the KYC each party needs.
@@ -72,6 +85,7 @@ async function main() {
   for (const p of await provider.quotePairs(anchor.domain)) {
     const pair = `${p.direction === "ON" ? "deposit " : "withdraw"} ${p.asset}/${p.fiat_currency}`;
     console.log(`  quote_id       ${pair.padEnd(18)} ${p.quote_id_supported ? "passed to SEP-24" : `not passed: ${p.note}`}`);
+    if (p.sep6) console.log(`                 ${"".padEnd(18)} ${p.sep6.quote_id_supported ? "passed to SEP-6" : `SEP-6: ${p.sep6.note}`}`);
   }
   const fiat = quoteInfo.assets.find((a) => a.asset === "iso4217:USD")?.asset ?? quoteInfo.assets.find((a) => a.asset.startsWith("iso4217:"))?.asset;
   const usdcId = stellarAssetId(usdc());

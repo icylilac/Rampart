@@ -60,7 +60,7 @@ integration, and hits the same failures:
 |---|:-:|:-:|---|---|---|
 | **Stripe Crypto Onramp** | ✓ | — | USDC, XLM | USD, EUR | `POST /v1/crypto/onramp_sessions` with `destination_network=stellar`; embedded widget via `client_secret`; `crypto.onramp_session.updated` webhooks |
 | **SEP-24 anchors** | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth (wallet signs) → SEP-24 interactive deposit/withdraw → `GET /transaction` |
-| **SEP-6 anchors** (`anchor_flow: "sep6"`) | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth → SEP-6 `GET /deposit` (bank instructions) or `GET /withdraw` (payment to sign), SEP-12 `PUT /customer` when KYC is asked for → `GET /transaction` |
+| **SEP-6 anchors** (`anchor_flow: "sep6"`) | ✓ | ✓ | USDC (per anchor) | Per anchor | SEP-1 discovery → SEP-10 auth → SEP-6 `GET /deposit` (bank instructions) or `GET /withdraw` (payment to sign), or `/deposit-exchange` and `/withdraw-exchange` with a bound SEP-38 quote, SEP-12 `PUT /customer` when KYC is asked for → `GET /transaction` |
 | **MoonPay** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Signed widget URLs (buy/sell), `externalTransactionId` = session id, `Moonpay-Signature-V2` webhooks |
 | **Transak** | ✓ | ✓ | USDC, XLM | USD, EUR, GBP, … | Widget URL with `partnerOrderId` = session id and the wallet locked; webhooks are an HS256 JWT under the partner access token; `GET /partners/api/v2/order/:id` |
 
@@ -219,8 +219,19 @@ sequenceDiagram
   wallet's SEP-10 token. Rampart stores none of them.
 - **Withdrawal type.** Rampart asks for `bank_account` when the anchor's SEP-6
   `/info` lists it for the asset, otherwise the first type listed.
-- **Quotes.** A bound quote isn't sent to SEP-6 yet (its `deposit-exchange`
-  and `withdraw-exchange` endpoints); the session's `quote.note` says so.
+- **Quotes.** A bound quote is made firm at sign-in with SEP-38
+  `POST /quote` and `context: "sep6"`, checked against the session and read
+  back from the anchor (`GET /quote/:id`), then sent with SEP-6's
+  `GET /deposit-exchange` or `GET /withdraw-exchange`: `source_asset` and
+  `destination_asset` (fiat as `iso4217:`, the Stellar asset by code),
+  `amount` equal to the quote's `sell_amount`, and `quote_id`. A withdrawal's
+  payment is then for exactly that amount. Repeating the request after KYC
+  sends the same quote; if it has expired by then, the session fails with
+  `provider_status: "quote_expired"` rather than going ahead at another price.
+  When the anchor's SEP-6 `/info` doesn't list the asset under
+  `deposit-exchange` or `withdraw-exchange`, the plain endpoint is used and
+  the session's `quote.note` says why. `GET /v1/quotes/pairs` tells in advance
+  with each anchor pair's `sep6.quote_id_supported` and `sep6.note`.
 - **Statuses.** SEP-6 and SEP-24 share `GET /transaction` and its statuses,
   so both map through the same table.
 
@@ -1341,7 +1352,7 @@ All settings are environment variables validated at startup ([`src/config.ts`](.
 - [x] Transak adapter: buy and sell widget, JWT-signed webhooks, order polling and quotes
 - [x] SEP-6 (non-interactive) anchors, with SEP-12 KYC passed through
 - [x] SEP-31 cross-border payouts: parties through SEP-12, firm quotes (context sep31), payout corridors
-- [ ] SEP-6 quotes (`deposit-exchange`, `withdraw-exchange`)
+- [x] SEP-6 quotes: firm quotes (context sep6) sent through `deposit-exchange` and `withdraw-exchange`
 - [x] Dashboard for project operators: success rates, failures, stuck ramps, and a timeline per ramp
 - [x] Webhook delivery log with resend and test events
 - [ ] Metrics and alerting on stuck sessions

@@ -8,7 +8,8 @@ import { Keypair, Networks, WebAuth } from "@stellar/stellar-sdk";
  * with the responses recorded in test/fixtures/testanchor. Install it with
  * vi.stubGlobal("fetch", anchor.fetch). Each test can change what it says.
  * Firm quotes it gives can be read back with GET /sep38/quote/:id.
- * SEP-6 (/sep6) and SEP-12 (/sep12) are faked too, with KYC that can be
+ * SEP-6 (/sep6, including deposit-exchange and withdraw-exchange, which
+ * refuse a quote_id it never issued) and SEP-12 (/sep12) are faked too, with KYC that can be
  * required, pending or denied, and Horizon answers for any account, so a
  * SEP-6 withdrawal can build its payment.
  * SEP-31 (/sep31) is faked as a receiving anchor: /info with sender and
@@ -50,6 +51,15 @@ export function fakeAnchor() {
     kycFields: ["first_name", "last_name", "email_address"],
     /** What KYC becomes after a PUT /customer. */
     kycAfterPut: "accepted" as "pending" | "accepted",
+    /** SEP-6 /info: what it offers for deposit, withdraw, deposit-exchange and withdraw-exchange. */
+    sep6Info: {
+      deposit: { USDC: { enabled: true } },
+      withdraw: { USDC: { enabled: true, types: { bank_account: { fields: {} } } } },
+      "deposit-exchange": { USDC: { enabled: true } },
+      "withdraw-exchange": { USDC: { enabled: true, types: { bank_account: { fields: {} } } } },
+    } as Json,
+    /** GET /sep6/deposit-exchange and /withdraw-exchange answers; by default like /deposit and /withdraw. */
+    sep6Exchange: null as ((kind: string, query: URLSearchParams) => { status: number; body: unknown } | null) | null,
     /** Every SEP-6 request (kind and query) and SEP-12 PUT body, in order. */
     sep6Requests: [] as { kind: string; query: Json }[],
     customerPuts: [] as Json[],
@@ -169,12 +179,21 @@ export function fakeAnchor() {
     }
     switch (`${init?.method ?? "GET"} ${url.pathname}`) {
       case "GET /sep6/info":
-        return json(200, { deposit: { USDC: { enabled: true } }, withdraw: { USDC: { enabled: true, types: { bank_account: { fields: {} } } } } });
+        return json(200, state.sep6Info);
       case "GET /sep6/deposit":
-      case "GET /sep6/withdraw": {
+      case "GET /sep6/withdraw":
+      case "GET /sep6/deposit-exchange":
+      case "GET /sep6/withdraw-exchange": {
         if (!authed) return json(403, { type: "authentication_required" });
-        const kind = url.pathname.endsWith("deposit") ? "deposit" : "withdraw";
-        state.sep6Requests.push({ kind, query: Object.fromEntries(url.searchParams) });
+        const endpoint = url.pathname.slice("/sep6/".length);
+        const kind = endpoint.startsWith("deposit") ? "deposit" : "withdraw";
+        state.sep6Requests.push({ kind: endpoint, query: Object.fromEntries(url.searchParams) });
+        if (endpoint.endsWith("-exchange")) {
+          const quoteId = url.searchParams.get("quote_id");
+          if (quoteId && !state.issued.has(quoteId)) return json(400, { error: `unknown quote_id ${quoteId}` });
+          const custom = state.sep6Exchange?.(endpoint, url.searchParams);
+          if (custom) return json(custom.status, custom.body);
+        }
         if (state.kyc === "needed") return json(403, { type: "non_interactive_customer_info_needed", fields: state.kycFields });
         if (state.kyc === "pending" || state.kyc === "denied") {
           return json(403, { type: "customer_info_status", status: state.kyc, more_info_url: `https://${ANCHOR_DOMAIN}/kyc-status` });

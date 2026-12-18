@@ -133,6 +133,13 @@ describe("webhooks.constructEvent", () => {
     expect(Rampart.webhooks.constructEvent(body, sign("whsec_x", t, body), "whsec_x", 300, now).id).toBe("evt_1");
   });
 
+  it("types a ramp_session.stuck event", () => {
+    const stuck = JSON.stringify({ id: "evt_2", type: "ramp_session.stuck", data: { object: { id: "s" }, stuck: { kind: "not_delivered_yet", severity: "high", since: "2026-12-18T00:00:00Z", title: "Paid, but not delivered", advice: "Ask the provider." } } });
+    const event = Rampart.webhooks.constructEvent(stuck, sign("whsec_x", t, stuck), "whsec_x", 300, now);
+    if (event.type !== "ramp_session.stuck") throw new Error("expected a stuck event");
+    expect(event.data.stuck.severity).toBe("high");
+  });
+
   it("rejects a wrong secret, a changed body and an old timestamp", () => {
     expect(() => Rampart.webhooks.constructEvent(body, sign("whsec_y", t, body), "whsec_x", 300, now)).toThrow(RampartSignatureError);
     expect(() => Rampart.webhooks.constructEvent(body + " ", sign("whsec_x", t, body), "whsec_x", 300, now)).toThrow(RampartSignatureError);

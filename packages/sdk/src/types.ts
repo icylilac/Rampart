@@ -122,6 +122,8 @@ export type RampSession = {
   onchain_verified: boolean | null;
   onchain_check: OnchainCheck | null;
   failure_reason: string | null;
+  /** Set while the ramp is flagged as stuck (see StuckEvent); null otherwise. */
+  stuck: { kind: StuckKind; alerted_at: string | null } | null;
   /** The delivery's on-chain receipt, once recorded (live sessions, when the service has receipts on). */
   receipt: OnchainReceipt | null;
   sandbox?: { scenario: SandboxScenario; simulating: Provider | null };
@@ -448,8 +450,25 @@ export type WebhookTestEvent = WebhookEventBase & {
   data: { object: { object: "webhook_test"; project_id: string; message: string } };
 };
 
+/** Why a ramp counts as stuck. */
+export type StuckKind = "not_delivered_yet" | "unverified" | "receipt_failed" | "overdue" | "waiting_for_payment";
+
+/**
+ * A ramp stayed in one state longer than its threshold. Sent once per stuck
+ * spell; if the ramp moves on and later gets stuck again, it is sent again.
+ * `severity: "high"` means the user's money may be in limbo.
+ */
+export type StuckEvent = WebhookEventBase & {
+  type: "ramp_session.stuck";
+  data: { object: RampSession; stuck: { kind: StuckKind; severity: "high" | "low"; since: string; title: string; advice: string } };
+};
+
 /** The event Rampart POSTs to your webhook endpoint. Check `type` before reading `data`. */
-export type WebhookEvent = SessionUpdatedEvent | WebhookTestEvent;
+export type WebhookEvent = SessionUpdatedEvent | StuckEvent | WebhookTestEvent;
+
+/** One counter or gauge from GET /v1/metrics?format=json. */
+export type Metric = { name: string; type: "counter" | "gauge"; help: string; samples: { labels: Record<string, string>; value: number }[] };
+export type MetricsResponse = { object: "metrics"; livemode: boolean; generated_at: string; metrics: Metric[] };
 
 /** One asset an anchor pays out over SEP-31 (GET /v1/payouts/corridors). */
 export type PayoutCorridor = {
